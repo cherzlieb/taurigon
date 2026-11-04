@@ -1,8 +1,8 @@
 <script lang="ts">
   import { Check, Sun, Moon, CodeXml } from "@lucide/svelte";
-  import { theme } from "$lib/stores/theme";
-  import { accent, ACCENT_COLORS } from "$lib/stores/accent";
-  import { editorCommand } from "$lib/stores/settings";
+  import { theme } from "#lib/stores/theme";
+  import { accent, ACCENT_COLORS } from "#lib/stores/accent";
+  import { editorCommand } from "#lib/stores/settings";
 </script>
 
 <main class="mx-auto max-w-4xl px-8 py-8">

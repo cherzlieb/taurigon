@@ -6,7 +6,7 @@
  * Persistiert die Wahl in localStorage.
  */
 import { writable } from "svelte/store";
-import { browser } from "$app/environment";
+import { browser } from "$app/env";
 
 /** Eine wählbare Akzentfarbe mit ihren RGB-Werten (space-separated). */
 export type AccentColor = {

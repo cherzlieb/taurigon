@@ -1,11 +1,24 @@
+import adapter from "@sveltejs/adapter-static";
 import { sveltekit } from "@sveltejs/kit/vite";
+import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import { defineConfig } from "vite";
 
 // @ts-expect-error – process ist in Node-Kontext vorhanden.
 const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig({
-  plugins: [sveltekit()],
+  plugins: [
+    sveltekit({
+      adapter: adapter({
+        pages: "build",
+        assets: "build",
+        fallback: "index.html",
+        precompress: false,
+        strict: true,
+      }),
+      preprocess: vitePreprocess(),
+    }),
+  ],
 
   // Tauri erwartet einen festen Dev-Port (siehe tauri.conf.json -> devUrl).
   clearScreen: false,

@@ -11,7 +11,7 @@
     refreshStatuses,
     serviceAction,
     removeService,
-  } from "$lib/stores/services";
+  } from "#lib/stores/services";
 
   // Erstladung beim ersten Besuch, danach Cache + Hintergrund-Refresh.
   onMount(ensureServices);

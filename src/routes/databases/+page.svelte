@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { Database, Plus, Trash2, RotateCw, UserPlus, X } from "@lucide/svelte";
-  import Select from "$lib/components/Select.svelte";
+  import Select from "#lib/components/Select.svelte";
   import {
     databases,
     dbAvailable,
@@ -12,7 +12,7 @@
     dropDatabase,
     createDbUser,
     type DbKind,
-  } from "$lib/stores/databases";
+  } from "#lib/stores/databases";
 
   const engines: { id: DbKind; name: string }[] = [
     { id: "mariadb", name: "MariaDB" },

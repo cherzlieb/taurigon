@@ -14,10 +14,10 @@
     startWeb,
     stopWeb,
     openProject,
-  } from "$lib/stores/projects";
-  import { editorCommand } from "$lib/stores/settings";
-  import Select from "$lib/components/Select.svelte";
-  import Terminal from "$lib/components/Terminal.svelte";
+  } from "#lib/stores/projects";
+  import { editorCommand } from "#lib/stores/settings";
+  import Select from "#lib/components/Select.svelte";
+  import Terminal from "#lib/components/Terminal.svelte";
 
   // Aktive Terminal-Session (null = kein Terminal offen).
   let activeTerminal: { name: string; cwd: string; sessionId: string } | null =

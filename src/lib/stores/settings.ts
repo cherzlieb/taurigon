@@ -2,7 +2,7 @@
  * App-Einstellungen (persistiert in localStorage).
  */
 import { writable, type Writable } from "svelte/store";
-import { browser } from "$app/environment";
+import { browser } from "$app/env";
 
 /** Erstellt einen String-Store, der automatisch in localStorage persistiert. */
 function persistedString(key: string, initial: string): Writable<string> {

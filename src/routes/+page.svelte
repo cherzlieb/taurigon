@@ -15,7 +15,7 @@
     systemError,
     ensureSystemInfo,
     loadSystemInfo,
-  } from "$lib/stores/system";
+  } from "#lib/stores/system";
 
   // Beim ersten Besuch laden, bei weiteren Cache nutzen (+ Hintergrund-Refresh).
   onMount(ensureSystemInfo);
