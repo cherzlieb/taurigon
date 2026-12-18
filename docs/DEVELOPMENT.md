@@ -8,9 +8,16 @@ Anleitung für Mitwirkende und zum lokalen Aufsetzen der Entwicklungsumgebung.
 
 | Tool | Zweck |
 |---|---|
-| **Rust** (≥ 1.77) | Backend |
+| **Rust** (≥ 1.92, siehe `rust-version` in `src-tauri/Cargo.toml`) | Backend |
+| **rustfmt** & **clippy** | Formatierung & Linting (für `bun run check`) |
 | **Bun** | Frontend-Paketmanager & Runtime |
 | **Podman** oder **Docker** | Container-Engine (zur Laufzeit) |
+
+Mit rustup installiert: `rustup component add rustfmt clippy`.
+
+> 💡 Das Projekt hält Abhängigkeiten bewusst klein. Alle npm-Pakete sind in
+> `package.json` auf feste Versionen gepinnt (kein `^`/`~`). Neue Pakete nur
+> nach Rücksprache aufnehmen.
 
 ### System-Dependencies (Tauri)
 
@@ -47,12 +54,59 @@ Beim ersten Start dauert der Rust-Build einige Minuten (alle Dependencies werden
 |---|---|
 | `bun run tauri dev` | App im Dev-Modus (Hot-Reload) |
 | `bun run tauri build` | Produktions-Build |
-| `bun run check` | Svelte/TypeScript-Typprüfung |
+| `bun run build` | Nur das Frontend bauen (nach `build/`) |
+| `bun run check` | Alle Prüfungen vor einem Commit (siehe unten) |
 | `cargo fmt` | Rust-Code formatieren (in `src-tauri/`) |
-| `cargo clippy` | Rust-Linting (in `src-tauri/`) |
+| `cargo clippy --all-targets` | Rust-Linting (in `src-tauri/`) |
+| `cargo test` | Rust-Unit-Tests ausführen (in `src-tauri/`) |
 | `cargo doc --open` | Rust-Doku generieren & öffnen |
 
 > 💡 Für ausführlichere Logs: `RUST_LOG=debug bun run tauri dev`
+
+---
+
+## Prüfungen (`bun run check`)
+
+`bun run check` führt `scripts/check.sh` aus (direkt auch per
+`bash scripts/check.sh`) und bricht beim ersten Fehler ab. Geprüft wird
+nacheinander:
+
+| Schritt | Befehl |
+|---|---|
+| Rust-Formatierung | `cargo fmt --check` |
+| Rust-Linting (Warnungen sind Fehler) | `cargo clippy --all-targets -- -D warnings` |
+| Rust-Unit-Tests | `cargo test` |
+| Frontend-Build | `bun run build` |
+
+Die Cargo-Befehle laufen in `src-tauri/`. Vor jedem Commit sollte
+`bun run check` fehlerfrei durchlaufen.
+
+Es gibt **bewusst kein CI** (keine GitHub Actions). `bun run check` ist die
+einzige automatische Prüfung und wird lokal ausgeführt.
+
+Seit der Umstellung auf JavaScript gibt es keine Typprüfung des Frontends mehr
+(kein TypeScript, kein `svelte-check`). Fehler im Frontend fallen beim
+`bun run build` auf oder werden im Editor über die JSDoc-Typen angezeigt
+(siehe [Frontend](#frontend)).
+
+### Tests schreiben
+
+Rust-Unit-Tests stehen als `#[cfg(test)]`-Modul direkt in der jeweiligen
+Quelldatei, z. B. am Ende von `src-tauri/src/web/catalog.rs`:
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn php_container_name_and_image() {
+        assert_eq!(php_container_name("8.3"), "taurigon-php83");
+    }
+}
+```
+
+Ausführen mit `cargo test` in `src-tauri/` (oder über `bun run check`).
 
 ---
 
@@ -66,10 +120,35 @@ Beim ersten Start dauert der Rust-Build einige Minuten (alle Dependencies werden
 
 ### Frontend
 
+- **Sprache:** JavaScript (kein TypeScript). Svelte-Komponenten nutzen
+  `<script>` ohne `lang="ts"`, Stores sind `.js`-Dateien.
+- **Typen:** Per JSDoc (`@param`, `@returns`, `@type`, `@typedef`).
+  `jsconfig.json` aktiviert `checkJs`, damit der Editor Typfehler anzeigt.
+- **Imports:** Über den Alias `#lib/…` (definiert unter `imports` in
+  `package.json` und `paths` in `jsconfig.json`), z. B.
+  `import { theme } from "#lib/stores/theme";`.
 - **State:** Geteilter Zustand in `src/lib/stores/` (Svelte Stores).
 - **Komponenten:** Wiederverwendbares in `src/lib/components/`.
 - **Styling:** Ausschließlich TailwindCSS-Klassen.
-- **Icons:** Lucide (keine Emojis in der UI).
+- **Icons:** Lucide (`@lucide/svelte`, keine Emojis in der UI).
+
+### Tailwind 4
+
+Tailwind läuft in Version 4 als Vite-Plugin (`@tailwindcss/vite`, eingebunden
+in `vite.config.js`). Es gibt **keine** `tailwind.config.js` und keine
+`postcss.config.js` mehr. Die gesamte Konfiguration steht in `src/app.css`:
+
+- `@import "tailwindcss";` bindet Tailwind ein.
+- `@custom-variant dark (…)` steuert den Dark-Mode über `<html class="dark">`.
+- `@theme inline { … }` definiert die Akzentfarben (`accent`, `accent-500`,
+  `accent-600`) über CSS-Variablen, die zur Laufzeit gesetzt werden.
+- `@theme { … }` definiert die Status-Farben (`status-running` usw.).
+- Ein `@layer base`-Block stellt einige Standards von Tailwind 3 wieder her
+  (Rahmenfarbe, Placeholder-Farbe, `cursor: pointer` bei Buttons).
+
+Neue Theme-Farben oder -Werte gehören als CSS-Variable in einen `@theme`-Block
+in `src/app.css`, z. B. `--color-status-paused: #a855f7;` ergibt die Klassen
+`bg-status-paused`, `text-status-paused` usw.
 
 ---
 
@@ -78,6 +157,8 @@ Beim ersten Start dauert der Rust-Build einige Minuten (alle Dependencies werden
 1. **`commands.rs` bleibt dünn** – nur Wrapper, Fachlogik in den Modulen.
 2. **Engine-agnostisch** – neue Features arbeiten gegen das `ContainerEngine`-Trait, nie direkt gegen Podman/Docker.
 3. **Rootless zuerst** – jede neue Funktion muss ohne Root auskommen (oder den Root-Bedarf klar dokumentieren).
+4. **Eingaben per Allowlist prüfen, keine Shell** – Werte aus dem Frontend, die in Container-Befehle, SQL, Dateinamen oder Nginx-Configs einfließen, werden im Backend gegen eine Allowlist geprüft (Beispiele: `validate_name` in `projects/mod.rs`, `validate_ident` in `database/mod.rs`). Befehle werden als Argument-Liste übergeben, nie als Shell-String.
+5. **Nur lokal erreichbar** – Container-Ports werden ausschließlich an `127.0.0.1` gebunden (`PUBLISH_HOST` in `engine/mod.rs`).
 
 Siehe [ARCHITECTURE.md](ARCHITECTURE.md) für Details.
 
@@ -118,10 +199,14 @@ pub async fn cmd_beispiel(state: State<'_, AppState>) -> Result<String, String> 
 
 **Beispiel (Frontend):**
 
-```typescript
+```js
 import { invoke } from "@tauri-apps/api/core";
-const result = await invoke<string>("cmd_beispiel");
+
+const result = /** @type {string} */ (await invoke("cmd_beispiel"));
 ```
+
+Der JSDoc-Cast in Klammern ersetzt das frühere TypeScript-Generic
+`invoke<string>(…)`.
 
 ---
 
@@ -137,9 +222,10 @@ Dienste sind im `ServiceKind`-Enum in `src-tauri/src/services/catalog.rs` defini
 
 ## Neue Einstellung hinzufügen
 
-Frontend-Einstellungen leben in `src/lib/stores/settings.ts` und werden per `persistedString` automatisch in `localStorage` gespeichert:
+Frontend-Einstellungen leben in `src/lib/stores/settings.js` und werden per `persistedString` automatisch in `localStorage` gespeichert. `persistedString` ist eine modulinterne Hilfsfunktion, neue Einstellungen werden deshalb direkt in dieser Datei ergänzt:
 
-```typescript
+```js
+/** Kurze Beschreibung der Einstellung. */
 export const meineEinstellung = persistedString("meineEinstellung", "default");
 ```
 

@@ -33,8 +33,8 @@ impl AppState {
     /// Bricht ab, wenn die Datenbank nicht initialisiert werden kann – ohne
     /// sie ist die App nicht sinnvoll nutzbar.
     pub fn new() -> Self {
-        let conn = crate::db::open_and_migrate()
-            .expect("Datenbank konnte nicht initialisiert werden");
+        let conn =
+            crate::db::open_and_migrate().expect("Datenbank konnte nicht initialisiert werden");
 
         Self {
             info: Mutex::new(None),

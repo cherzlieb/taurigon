@@ -9,7 +9,7 @@ Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 
 ## Step 0 – Fundament ✅
 
-- ✅ Projekt-Scaffold (Tauri 2 + SvelteKit)
+- ✅ Projekt-Scaffold (Tauri 2 + SvelteKit, seit 0.2.0 JavaScript + Tailwind 4)
 - ✅ Systemerkennung (Engine, Distro, SELinux, Rootless)
 - ✅ Container-Engine-Abstraktion (Podman/Docker)
 - ✅ Gemeinsames Container-Netzwerk
@@ -47,7 +47,9 @@ Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 - ⬜ Onboarding-Wizard (fehlende Voraussetzungen erklären)
 - ⬜ Tray-Integration
 - ⬜ Fedora-Support final testen (SELinux/`:Z`)
-- ⬜ CI/CD, Packaging (AppImage / Flatpak)
+- ✅ Lokales Prüfskript `bun run check` (fmt, clippy, Tests, Build) – bewusst kein CI
+- ✅ Härtung: Ports nur an `127.0.0.1`, Allowlists für Eingaben, CSP
+- ⬜ Packaging (AppImage / Flatpak)
 - ⬜ Open-Source-Vorbereitung (Lizenz, Contributing-Guide)
 
 ## Step 5 – Optional / Zukunft ⬜

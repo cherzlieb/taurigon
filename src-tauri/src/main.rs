@@ -23,10 +23,7 @@ fn main() {
     #[cfg(target_os = "linux")]
     std::env::set_var("GTK_THEME", "Adwaita:dark");
 
-    env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info"),
-    )
-    .init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     log::info!("Taurigon startet …");
 

@@ -9,24 +9,33 @@ zentralen Design-Entscheidungen.
 
 ```
 ┌─────────────────────────────────────────────┐
-│  Frontend (SvelteKit + Tailwind + Lucide)   │
-│  Dashboard · Dienste · Projekte · Settings  │
+│  Frontend (SvelteKit, JS + Tailwind 4)      │
+│  Dashboard · Dienste · Projekte             │
+│  Datenbanken · Einstellungen · Terminal     │
 └───────────────────┬─────────────────────────┘
                     │ Tauri IPC (invoke/events)
 ┌───────────────────▼─────────────────────────┐
-│           Rust Backend (Tauri)               │
-│  ┌────────────────────────────────────────┐ │
-│  │ ContainerEngine (trait)                │ │
-│  │   ├─ PodmanEngine                      │ │
-│  │   └─ DockerEngine                      │ │
-│  ├────────────────────────────────────────┤ │
-│  │ ServiceManager   (Dienste-Container)   │ │
-│  │ ProjectManager   (Projekt-CRUD)        │ │
-│  │ SystemInspector  (Umgebungserkennung)  │ │
-│  └────────────────────────────────────────┘ │
-│  State: SQLite + gecachte SystemInfo         │
+│  Rust Backend (Tauri)                       │
+│  ┌───────────────────────────────────────┐  │
+│  │ ContainerEngine (trait)               │  │
+│  │   ├─ PodmanEngine                     │  │
+│  │   └─ DockerEngine                     │  │
+│  ├───────────────────────────────────────┤  │
+│  │ ServiceManager   (Dienste-Container)  │  │
+│  │ WebManager       (Proxy + PHP-FPM)    │  │
+│  │ DatabaseManager  (DBs + Benutzer)     │  │
+│  │ ProjectManager   (Projekt-CRUD)       │  │
+│  │ TerminalManager  (PTY-Sessions)       │  │
+│  │ SystemInspector  (Umgebungserkennung) │  │
+│  └───────────────────────────────────────┘  │
+│  State: SQLite + gecachte SystemInfo        │
 └─────────────────────────────────────────────┘
 ```
+
+Das Frontend ist in **JavaScript** geschrieben (Typen per JSDoc, kein
+TypeScript) und nutzt **Tailwind CSS 4** über das Vite-Plugin
+`@tailwindcss/vite`. Das Backend ist eine reine Binary-Crate mit `main.rs` als
+Einstiegspunkt (keine `lib.rs`).
 
 ---
 
@@ -52,7 +61,7 @@ zentralen Design-Entscheidungen.
 
 ### 4. Reverse-Proxy-Pattern
 
-**Entscheidung:** Ein zentraler Nginx-Container routet alle Projekt-Domains über einen einzigen Port (8080/8443).
+**Entscheidung:** Ein zentraler Nginx-Container routet alle Projekt-Domains über einen einzigen Port (8080; 8443 für HTTPS ist mit mkcert geplant).
 
 **Begründung:** Statt jedem Projekt einen eigenen Port zu geben, genügt ein Eingang. Neue Projekte = neue vHost-Config + Reload, kein neuer Port.
 
@@ -68,19 +77,42 @@ zentralen Design-Entscheidungen.
 
 **Begründung:** Effizienter als ein Container pro Projekt (weniger Ressourcen). Entspricht dem Vorgehen von Laragon/Valet. Die Trennung erfolgt über den Proxy.
 
+### 7. Nur lokal erreichbar, Eingaben per Allowlist
+
+**Entscheidung:** Alle Container-Ports werden ausschließlich an `127.0.0.1` gebunden (`PUBLISH_HOST` in `engine/mod.rs`). Eingaben aus dem Frontend, die in Container-Befehle, SQL, Dateinamen oder Nginx-Configs einfließen, werden im Backend gegen Allowlists geprüft. Befehle laufen ohne Shell (Argument-Listen).
+
+**Begründung:** Die Dienste laufen mit Standardpasswörtern (MariaDB `root`, PostgreSQL `postgres`) und sind nur für die lokale Entwicklung gedacht. Aus dem Netzwerk dürfen sie nicht erreichbar sein. Die Allowlists verhindern Shell- und SQL-Injection:
+
+| Eingabe | Regel | Ort |
+|---|---|---|
+| Projektname | `a-z`, `0-9`, `-`; 1–63 Zeichen, kein `-` am Rand | `projects/mod.rs` (`validate_name`) |
+| Projekttyp | `php` oder `static` | `projects/mod.rs` (`validate_project_type`) |
+| PHP-Version | `8.2`, `8.3`, `8.4` | `web/catalog.rs` (`PHP_VERSIONS`) |
+| DB-/Benutzername | `^[A-Za-z_][A-Za-z0-9_]{0,62}$` | `database/mod.rs` (`validate_ident`) |
+| DB-Passwort | nicht leer, keine Steuerzeichen; wird escaped | `database/mod.rs` (`validate_password`) |
+| URL für „Im Browser öffnen“ | nur `http://` / `https://` | `commands.rs` (`cmd_open_url`) |
+
+Zusätzlich setzt `tauri.conf.json` eine Content-Security-Policy für das App-Fenster.
+
 ---
 
 ## Projektstruktur
 
 ```
 taurigon/
-├── src/                          # Frontend (SvelteKit)
+├── src/                          # Frontend (SvelteKit, JavaScript)
 │   ├── lib/
-│   │   ├── components/           # Wiederverwendbare UI-Komponenten
-│   │   └── stores/               # Zustandsverwaltung (Svelte Stores)
+│   │   ├── components/           # Wiederverwendbare UI-Komponenten (.svelte)
+│   │   └── stores/               # Zustandsverwaltung (Svelte Stores, .js)
 │   ├── routes/                   # Seiten (Dateibasiertes Routing)
 │   ├── app.html
-│   └── app.css
+│   └── app.css                   # Tailwind-4-Einstieg + Theme (@theme)
+│
+├── scripts/
+│   └── check.sh                  # Lokale Prüfungen (bun run check)
+├── package.json                  # Frontend-Abhängigkeiten (gepinnt), Skripte
+├── jsconfig.json                 # Editor-Typprüfung (checkJs), Alias #lib
+├── vite.config.js                # Vite + SvelteKit + @tailwindcss/vite
 │
 └── src-tauri/                    # Backend (Rust)
     ├── src/
@@ -88,6 +120,8 @@ taurigon/
     │   ├── commands.rs           # Tauri-Commands (Frontend-Brücke)
     │   ├── state.rs              # Globaler App-State (DB + SystemInfo)
     │   ├── db/                   # SQLite-Zugang & Migrationen
+    │   ├── database/             # Datenbanken & Benutzer in MariaDB/PostgreSQL
+    │   │   └── mod.rs            #   DatabaseManager
     │   ├── engine/               # Container-Engine-Abstraktion
     │   │   ├── mod.rs            #   Trait + geteilte Logik + Factory
     │   │   ├── podman.rs
@@ -98,10 +132,21 @@ taurigon/
     │   ├── projects/             # Projekt-Verwaltung
     │   │   ├── mod.rs            #   ProjectManager
     │   │   └── model.rs          #   Datenmodell
+    │   ├── web/                  # Web-Stack
+    │   │   ├── mod.rs            #   WebManager (Proxy + PHP-FPM)
+    │   │   ├── catalog.rs        #   Images, Ports, PHP-Versionen
+    │   │   └── vhost.rs          #   Nginx-vHost-Generator
+    │   ├── terminal/             # Integriertes Terminal
+    │   │   └── mod.rs            #   TerminalManager (PTY)
     │   └── system/               # Umgebungserkennung
+    │       ├── mod.rs
     │       └── inspector.rs
-    └── Cargo.toml
+    ├── Cargo.toml
+    └── tauri.conf.json           # App-Konfiguration inkl. CSP
 ```
+
+Rust-Unit-Tests stehen als `#[cfg(test)]`-Module direkt in den jeweiligen
+Quelldateien (siehe [DEVELOPMENT.md](DEVELOPMENT.md#tests-schreiben)).
 
 ---
 
@@ -112,6 +157,8 @@ taurigon/
 ├── taurigon.db           # SQLite: Projekt-Metadaten
 ├── projects/             # Projekt-Dateien
 │   └── <name>/
+├── nginx/
+│   └── conf.d/           # Generierte vHost-Configs (pro Projekt + Default)
 └── volumes/              # Persistente Dienst-Daten
     ├── mariadb/
     ├── postgres/
@@ -142,8 +189,8 @@ Taurigon ist auf minimale Rechte ausgelegt:
 |---|---|---|
 | Container starten/stoppen | ❌ | Rootless Podman/Docker |
 | `.localhost`-Auflösung | ❌ | `systemd-resolved` |
-| Proxy-Ports (8080/8443) | ❌ | High-Ports (> 1024) |
-| SSL-Zertifikate | ❌ | mkcert (User-Trust-Store) |
+| Proxy-Ports (8080, später 8443) | ❌ | High-Ports (> 1024), nur an `127.0.0.1` gebunden |
+| SSL-Zertifikate (geplant) | ❌ | mkcert (User-Trust-Store) |
 | Datenpersistenz | ❌ | User-Volumes unter `~/.local/share` |
 
 Der einzige potenzielle Root-Schritt ist die **einmalige Installation** der Container-Engine und Tauri-System-Dependencies – das ist normale Software-Installation, keine Laufzeit-Anforderung.

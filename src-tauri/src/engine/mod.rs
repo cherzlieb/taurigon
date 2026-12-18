@@ -62,6 +62,10 @@ pub enum EngineError {
     /// Ein I/O-Fehler beim Ausführen des Subprozesses.
     #[error("I/O-Fehler: {0}")]
     Io(String),
+
+    /// Eine Eingabe hat die Validierung nicht bestanden.
+    #[error("Ungültige Eingabe: {0}")]
+    InvalidInput(String),
 }
 
 /// Bequemer Result-Alias für dieses Modul.
@@ -71,7 +75,14 @@ pub type EngineResult<T> = Result<T, EngineError>;
 //  Spezifikations-Typen (Input für run_container)
 // ============================================================================
 
-/// Ein Port-Mapping: Host-Port → Container-Port.
+/// Host-Adresse, an die alle veröffentlichten Ports gebunden werden.
+///
+/// Taurigon ist ein lokales Dev-Tool und die Dienste laufen mit
+/// Standardpasswörtern – sie dürfen daher nur vom eigenen Rechner aus
+/// erreichbar sein, nicht aus dem Netzwerk.
+pub const PUBLISH_HOST: &str = "127.0.0.1";
+
+/// Ein Port-Mapping: Host-Port → Container-Port (gebunden an [`PUBLISH_HOST`]).
 #[derive(Debug, Clone)]
 pub struct PortMapping {
     /// Port auf dem Host (im Bereich 8000–8999, siehe Konzept).
@@ -96,26 +107,20 @@ pub struct VolumeMount {
 }
 
 /// Neustart-Verhalten eines Containers.
+///
+/// Aktuell wird nur `UnlessStopped` genutzt; weitere Policies (`no`,
+/// `always`, `on-failure`) bei Bedarf hier ergänzen.
 #[derive(Debug, Clone, Copy)]
 pub enum RestartPolicy {
-    /// Nie automatisch neu starten.
-    No,
-    /// Immer neu starten (auch nach Reboot, wenn Engine läuft).
-    Always,
     /// Neu starten, außer der User hat manuell gestoppt.
     UnlessStopped,
-    /// Nur bei Fehler-Exit neu starten.
-    OnFailure,
 }
 
 impl RestartPolicy {
     /// Wandelt die Policy in das CLI-Argument um.
     fn as_arg(&self) -> &'static str {
         match self {
-            RestartPolicy::No => "no",
-            RestartPolicy::Always => "always",
             RestartPolicy::UnlessStopped => "unless-stopped",
-            RestartPolicy::OnFailure => "on-failure",
         }
     }
 }
@@ -143,8 +148,6 @@ pub struct ContainerSpec {
     pub env: Vec<(String, String)>,
     /// Neustart-Verhalten.
     pub restart: RestartPolicy,
-    /// Optionaler Kommando-Override (leer = Image-Default verwenden).
-    pub command: Vec<String>,
     /// Netzwerk, in das der Container gehängt wird (Default: [`NETWORK_NAME`]).
     pub network: String,
 }
@@ -163,7 +166,6 @@ impl ContainerSpec {
             volumes: Vec::new(),
             env: Vec::new(),
             restart: RestartPolicy::UnlessStopped,
-            command: Vec::new(),
             network: NETWORK_NAME.to_string(),
         }
     }
@@ -221,12 +223,6 @@ impl ContainerSpec {
         self.restart = policy;
         self
     }
-
-    /// Überschreibt das Start-Kommando (Builder-Stil).
-    pub fn with_command(mut self, command: Vec<String>) -> Self {
-        self.command = command;
-        self
-    }
 }
 
 // ============================================================================
@@ -247,8 +243,6 @@ pub enum ContainerState {
 /// Statusinformation zu einem Container.
 #[derive(Debug, Clone)]
 pub struct ContainerStatus {
-    /// Container-Name.
-    pub name: String,
     /// Laufzeitzustand.
     pub state: ContainerState,
 }
@@ -293,9 +287,6 @@ pub trait ContainerEngine: Send + Sync {
 
     /// Fragt den Status eines Containers ab.
     async fn container_status(&self, name: &str) -> EngineResult<ContainerStatus>;
-
-    /// Listet alle von Taurigon verwalteten Container.
-    async fn list_containers(&self) -> EngineResult<Vec<ContainerStatus>>;
 
     /// Prüft, ob ein Image lokal vorhanden ist.
     async fn image_exists(&self, image: &str) -> EngineResult<bool>;
@@ -428,8 +419,9 @@ pub(crate) fn build_run_args(spec: &ContainerSpec, selinux_enforcing: bool) -> V
     ];
 
     for p in &spec.ports {
+        // ip:hostPort:containerPort – identische Syntax bei Podman und Docker.
         args.push("-p".into());
-        args.push(format!("{}:{}", p.host, p.container));
+        args.push(format!("{PUBLISH_HOST}:{}:{}", p.host, p.container));
     }
 
     for v in &spec.volumes {
@@ -454,11 +446,6 @@ pub(crate) fn build_run_args(spec: &ContainerSpec, selinux_enforcing: bool) -> V
 
     // Image kommt nach den Optionen.
     args.push(spec.image.clone());
-
-    // Optionaler Kommando-Override.
-    for c in &spec.command {
-        args.push(c.clone());
-    }
 
     args
 }
@@ -500,10 +487,7 @@ pub(crate) async fn cli_container_status(
         Err(_) => ContainerState::NotFound,
     };
 
-    Ok(ContainerStatus {
-        name: name.to_string(),
-        state,
-    })
+    Ok(ContainerStatus { state })
 }
 
 /// Übersetzt den rohen State-String der Engine in [`ContainerState`].
@@ -515,63 +499,155 @@ fn parse_state(raw: &str) -> ContainerState {
     }
 }
 
-/// Listet alle von Taurigon verwalteten Container (geteilte Implementierung).
-///
-/// Filtert über unser [`MANAGED_LABEL`] und nutzt ein Tab-getrenntes Format,
-/// das bei Podman und Docker gleich funktioniert (umgeht JSON-Unterschiede).
-pub(crate) async fn cli_list_containers(binary: &str) -> EngineResult<Vec<ContainerStatus>> {
-    let out = run_cli(
-        binary,
-        vec![
-            "ps".into(),
-            "-a".into(),
-            "--filter".into(),
-            format!("label={MANAGED_LABEL}"),
-            "--format".into(),
-            "{{.Names}}\t{{.State}}".into(),
-        ],
-    )
-    .await?;
-
-    let mut result = Vec::new();
-    for line in out.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        // Format: "name<TAB>state"
-        let mut parts = line.splitn(2, '\t');
-        let name = parts.next().unwrap_or("").to_string();
-        let state_raw = parts.next().unwrap_or("");
-        result.push(ContainerStatus {
-            name,
-            state: parse_state(state_raw),
-        });
-    }
-
-    Ok(result)
-}
-
 /// Prüft, ob ein Image lokal existiert (geteilte Implementierung).
 pub(crate) async fn cli_image_exists(binary: &str, image: &str) -> EngineResult<bool> {
-    let ok = run_cli(
-        binary,
-        vec!["image".into(), "inspect".into(), image.into()],
-    )
-    .await
-    .is_ok();
+    let ok = run_cli(binary, vec!["image".into(), "inspect".into(), image.into()])
+        .await
+        .is_ok();
     Ok(ok)
 }
 
 /// Führt einen Befehl in einem laufenden Container aus (geteilte Impl).
-pub(crate) async fn cli_exec(
-    binary: &str,
-    name: &str,
-    cmd: &[&str],
-) -> EngineResult<String> {
+pub(crate) async fn cli_exec(binary: &str, name: &str, cmd: &[&str]) -> EngineResult<String> {
     let mut args = vec!["exec".to_string(), name.to_string()];
     for c in cmd {
         args.push((*c).to_string());
     }
     run_cli(binary, args).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::catalog::ServiceKind;
+
+    /// Liefert alle Werte, die direkt auf das Flag `flag` folgen.
+    fn values_of<'a>(args: &'a [String], flag: &str) -> Vec<&'a str> {
+        args.windows(2)
+            .filter(|w| w[0] == flag)
+            .map(|w| w[1].as_str())
+            .collect()
+    }
+
+    fn spec_with_volumes() -> ContainerSpec {
+        ContainerSpec::new("taurigon-test", "docker.io/library/test:1")
+            .with_volume("/data/private", "/var/lib/x", true)
+            .with_volume("/data/plain", "/plain", false)
+            .with_shared_volume("/data/shared", "/srv")
+    }
+
+    #[test]
+    fn publish_host_is_loopback() {
+        assert_eq!(PUBLISH_HOST, "127.0.0.1");
+    }
+
+    #[test]
+    fn every_port_is_bound_to_loopback() {
+        let spec = ContainerSpec::new("taurigon-x", "img")
+            .with_port(8306, 3306)
+            .with_port(8432, 5432)
+            .with_port(8080, 80);
+        let args = build_run_args(&spec, false);
+        let ports = values_of(&args, "-p");
+        assert_eq!(
+            ports,
+            [
+                "127.0.0.1:8306:3306",
+                "127.0.0.1:8432:5432",
+                "127.0.0.1:8080:80"
+            ]
+        );
+        for p in ports {
+            assert!(p.starts_with("127.0.0.1:"), "{p:?}");
+        }
+        // Keine Alternativ-Schreibweisen fürs Port-Publishing.
+        assert!(!args
+            .iter()
+            .any(|a| a == "-P" || a.starts_with("--publish") || a.contains("0.0.0.0")));
+    }
+
+    #[test]
+    fn all_catalog_services_bind_ports_to_loopback() {
+        let root = std::path::Path::new("/tmp/taurigon-test");
+        for kind in ServiceKind::ALL {
+            for selinux in [false, true] {
+                let args = build_run_args(&kind.build_spec(root), selinux);
+                let ports = values_of(&args, "-p");
+                assert!(!ports.is_empty(), "{kind:?} hat keinen Port");
+                for p in ports {
+                    assert!(p.starts_with("127.0.0.1:"), "{kind:?}: {p:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_ports_means_no_publish_flag() {
+        let args = build_run_args(&ContainerSpec::new("n", "img"), true);
+        assert!(values_of(&args, "-p").is_empty());
+        assert!(!args.iter().any(|a| a == "-p"));
+    }
+
+    #[test]
+    fn base_args_and_image_last() {
+        let spec = ContainerSpec::new("taurigon-x", "docker.io/library/x:1")
+            .with_port(8000, 80)
+            .with_env("K", "V");
+        let args = build_run_args(&spec, false);
+        assert_eq!(&args[..2], ["run", "-d"]);
+        assert_eq!(values_of(&args, "--name"), ["taurigon-x"]);
+        assert_eq!(values_of(&args, "--label"), [MANAGED_LABEL]);
+        assert_eq!(values_of(&args, "--network"), [NETWORK_NAME]);
+        assert_eq!(values_of(&args, "--restart"), ["unless-stopped"]);
+        assert_eq!(values_of(&args, "-e"), ["K=V"]);
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("docker.io/library/x:1")
+        );
+    }
+
+    #[test]
+    fn selinux_enforcing_adds_relabel_suffixes() {
+        let args = build_run_args(&spec_with_volumes(), true);
+        assert_eq!(
+            values_of(&args, "-v"),
+            [
+                "/data/private:/var/lib/x:Z",
+                "/data/plain:/plain",
+                "/data/shared:/srv:z"
+            ]
+        );
+    }
+
+    #[test]
+    fn selinux_not_enforcing_adds_no_suffix() {
+        let args = build_run_args(&spec_with_volumes(), false);
+        assert_eq!(
+            values_of(&args, "-v"),
+            [
+                "/data/private:/var/lib/x",
+                "/data/plain:/plain",
+                "/data/shared:/srv"
+            ]
+        );
+    }
+
+    #[test]
+    fn catalog_db_volumes_get_private_relabel() {
+        let root = std::path::Path::new("/tmp/taurigon-test");
+        for kind in ServiceKind::ALL {
+            let args = build_run_args(&kind.build_spec(root), true);
+            for v in values_of(&args, "-v") {
+                assert!(v.ends_with(":Z"), "{kind:?}: {v:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn parse_state_maps_running_only() {
+        assert_eq!(parse_state("running"), ContainerState::Running);
+        for raw in ["exited", "created", "paused", "stopped", "dead", ""] {
+            assert_eq!(parse_state(raw), ContainerState::Stopped, "{raw:?}");
+        }
+    }
 }

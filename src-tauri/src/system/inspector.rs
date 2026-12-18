@@ -84,8 +84,12 @@ impl fmt::Display for Distro {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Distro::Arch(specific) => format_base(f, "Arch Based", specific.as_deref(), "arch"),
-            Distro::Fedora(specific) => format_base(f, "Fedora Based", specific.as_deref(), "fedora"),
-            Distro::Debian(specific) => format_base(f, "Debian Based", specific.as_deref(), "debian"),
+            Distro::Fedora(specific) => {
+                format_base(f, "Fedora Based", specific.as_deref(), "fedora")
+            }
+            Distro::Debian(specific) => {
+                format_base(f, "Debian Based", specific.as_deref(), "debian")
+            }
             Distro::Other(id) if id.is_empty() => write!(f, "Unknown"),
             Distro::Other(id) => write!(f, "{id}"),
         }
@@ -122,19 +126,6 @@ pub struct SystemInfo {
 }
 
 impl SystemInfo {
-    /// Liefert das anzuhängende Volume-Mount-Suffix abhängig von SELinux.
-    ///
-    /// # Returns
-    /// - `":Z"`  wenn SELinux enforcing ist (privates Relabeling des Volumes)
-    /// - `""`    sonst (Arch ohne SELinux, oder SELinux permissive/disabled)
-    pub fn volume_flag(&self) -> &'static str {
-        if self.selinux_enforcing {
-            ":Z"
-        } else {
-            ""
-        }
-    }
-
     /// Prüft, ob das System einsatzbereit ist (mindestens eine Engine vorhanden).
     ///
     /// # Returns

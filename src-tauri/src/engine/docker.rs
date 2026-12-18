@@ -12,9 +12,8 @@
 use async_trait::async_trait;
 
 use super::{
-    cli_container_status, cli_ensure_network, cli_image_exists, cli_list_containers,
-    cli_run_container, cli_exec, run_cli_unit, ContainerEngine, ContainerSpec, ContainerStatus,
-    EngineResult,
+    cli_container_status, cli_ensure_network, cli_exec, cli_image_exists, cli_run_container,
+    run_cli_unit, ContainerEngine, ContainerSpec, ContainerStatus, EngineResult,
 };
 use crate::system::inspector::ContainerEngineKind;
 
@@ -76,10 +75,6 @@ impl ContainerEngine for DockerEngine {
         cli_container_status(Self::BINARY, name).await
     }
 
-    async fn list_containers(&self) -> EngineResult<Vec<ContainerStatus>> {
-        cli_list_containers(Self::BINARY).await
-    }
-
     async fn image_exists(&self, image: &str) -> EngineResult<bool> {
         cli_image_exists(Self::BINARY, image).await
     }
@@ -89,6 +84,6 @@ impl ContainerEngine for DockerEngine {
     }
 
     async fn exec(&self, name: &str, cmd: &[&str]) -> EngineResult<String> {
-        super::cli_exec(Self::BINARY, name, cmd).await
+        cli_exec(Self::BINARY, name, cmd).await
     }
 }

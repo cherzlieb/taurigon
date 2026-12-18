@@ -7,7 +7,7 @@
 //! (MariaDB, PostgreSQL, Redis). Nginx-Proxy und PHP-FPM folgen mit dem
 //! vHost-Modul, da sie generierte Konfigurationsdateien benötigen.
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use serde::Serialize;
 
@@ -109,7 +109,7 @@ impl ServiceKind {
     ///
     /// # Returns
     /// Eine startfertige Spezifikation inkl. Port, Volume und Standard-Env.
-    pub fn build_spec(&self, data_root: &PathBuf) -> ContainerSpec {
+    pub fn build_spec(&self, data_root: &Path) -> ContainerSpec {
         // Persistenz-Verzeichnis pro Dienst: <data_root>/<id>
         let host_volume = data_root.join(self.id());
         let host_volume_str = host_volume.to_string_lossy().to_string();
@@ -124,9 +124,11 @@ impl ServiceKind {
                 .with_env("MARIADB_ROOT_PASSWORD", "root")
                 .with_volume(host_volume_str, "/var/lib/mysql", true),
 
-            ServiceKind::Postgres => base
-                .with_env("POSTGRES_PASSWORD", "postgres")
-                .with_volume(host_volume_str, "/var/lib/postgresql/data", true),
+            ServiceKind::Postgres => base.with_env("POSTGRES_PASSWORD", "postgres").with_volume(
+                host_volume_str,
+                "/var/lib/postgresql/data",
+                true,
+            ),
 
             ServiceKind::Redis => base
                 // Redis persistiert nach /data (AOF/RDB).

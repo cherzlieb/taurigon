@@ -3,8 +3,8 @@
 //! Die Brücke zwischen Frontend (JavaScript/TypeScript) und Backend (Rust).
 //! Enthält nur dünne Wrapper; die Fachlogik liegt in den Modulen.
 
-use tauri::State;
 use tauri::AppHandle;
+use tauri::State;
 
 use crate::database::{DatabaseManager, DbKind};
 use crate::engine::{create_engine, NETWORK_NAME};
@@ -14,8 +14,8 @@ use crate::services::catalog::{ServiceInfoDto, ServiceKind};
 use crate::services::{ServiceManager, ServiceStatusDto};
 use crate::state::AppState;
 use crate::system::inspector::SystemInfoDto;
-use crate::web::{catalog::PROXY_HTTP_PORT, WebManager};
 use crate::terminal::TerminalManager;
+use crate::web::{catalog::PROXY_HTTP_PORT, WebManager};
 
 // ============================================================================
 //  System
@@ -118,7 +118,10 @@ pub async fn cmd_remove_service(
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
     let manager = ServiceManager::new(engine.as_ref());
     if delete_data {
-        manager.remove_with_data(kind).await.map_err(|e| e.to_string())
+        manager
+            .remove_with_data(kind)
+            .await
+            .map_err(|e| e.to_string())
     } else {
         manager.remove(kind).await.map_err(|e| e.to_string())
     }
@@ -166,10 +169,7 @@ pub async fn cmd_delete_project(
         let conn = state.db();
         let manager = ProjectManager::new(&conn);
         let projects = manager.list()?;
-        let name = projects
-            .iter()
-            .find(|p| p.id == id)
-            .map(|p| p.name.clone());
+        let name = projects.iter().find(|p| p.id == id).map(|p| p.name.clone());
         manager.delete(id, delete_files)?;
         name
     };
@@ -285,6 +285,11 @@ pub async fn cmd_reload_web(state: State<'_, AppState>) -> Result<(), String> {
 /// Öffnet eine URL im Standardbrowser (via `xdg-open`).
 #[tauri::command]
 pub fn cmd_open_url(url: String) -> Result<(), String> {
+    // Nur Web-URLs: verhindert, dass xdg-open lokale Dateien oder andere
+    // Schemata (file:, Desktop-Dateien …) öffnet oder `-…` als Option liest.
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("Nur http(s)-URLs können geöffnet werden.".into());
+    }
     std::process::Command::new("xdg-open")
         .arg(&url)
         .spawn()
@@ -371,10 +376,7 @@ pub fn cmd_terminal_close(
 
 /// Prüft, ob ein DB-Dienst läuft.
 #[tauri::command]
-pub async fn cmd_db_available(
-    state: State<'_, AppState>,
-    kind: String,
-) -> Result<bool, String> {
+pub async fn cmd_db_available(state: State<'_, AppState>, kind: String) -> Result<bool, String> {
     let db_kind = DbKind::from_id(&kind).ok_or_else(|| format!("Unbekannt: {kind}"))?;
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
@@ -406,7 +408,9 @@ pub async fn cmd_db_create(
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
     let mgr = DatabaseManager::new(engine.as_ref());
-    mgr.create_database(db_kind, &name).await.map_err(|e| e.to_string())
+    mgr.create_database(db_kind, &name)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Löscht eine Datenbank.
@@ -420,7 +424,9 @@ pub async fn cmd_db_drop(
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
     let mgr = DatabaseManager::new(engine.as_ref());
-    mgr.drop_database(db_kind, &name).await.map_err(|e| e.to_string())
+    mgr.drop_database(db_kind, &name)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Legt einen Benutzer an und gewährt Rechte auf eine Datenbank.
