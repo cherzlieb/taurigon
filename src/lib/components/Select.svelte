@@ -1,41 +1,65 @@
-<script lang="ts">
+<script>
   import { ChevronDown, Check } from "@lucide/svelte";
 
-  /** Eine auswählbare Option. */
-  type Option = { value: string; label: string };
+  /**
+   * Eine auswählbare Option.
+   * @typedef {{ value: string; label: string }} Option
+   */
 
-  /** Die verfügbaren Optionen. */
-  export let options: Option[] = [];
-  /** Der aktuell gewählte Wert (bindbar). */
-  export let value: string = "";
-  /** Optionale ID für Label-Verknüpfung. */
-  export let id: string | undefined = undefined;
-  /** Optionaler Callback bei Auswahl-Änderung. */
-  export let onChange: ((value: string) => void) | undefined = undefined;
+  /**
+   * Die verfügbaren Optionen.
+   * @type {Option[]}
+   */
+  export let options = [];
+  /**
+   * Der aktuell gewählte Wert (bindbar).
+   * @type {string}
+   */
+  export let value = "";
+  /**
+   * Optionale ID für Label-Verknüpfung.
+   * @type {string | undefined}
+   */
+  export let id = undefined;
+  /**
+   * Optionaler Callback bei Auswahl-Änderung.
+   * @type {((value: string) => void) | undefined}
+   */
+  export let onChange = undefined;
 
   let open = false;
-  let container: HTMLDivElement;
+  /** @type {HTMLDivElement} */
+  let container;
 
   /** Das Label zur aktuellen Auswahl. */
   $: selectedLabel =
     options.find((o) => o.value === value)?.label ?? "Auswählen …";
 
-  /** Wählt eine Option und schließt das Dropdown. */
-  function select(v: string) {
+  /**
+   * Wählt eine Option und schließt das Dropdown.
+   * @param {string} v
+   */
+  function select(v) {
     value = v;
     open = false;
     onChange?.(v);
   }
 
-  /** Schließt bei Klick außerhalb. */
-  function handleClickOutside(event: MouseEvent) {
-    if (container && !container.contains(event.target as Node)) {
+  /**
+   * Schließt bei Klick außerhalb.
+   * @param {MouseEvent} event
+   */
+  function handleClickOutside(event) {
+    if (container && !container.contains(/** @type {Node} */ (event.target))) {
       open = false;
     }
   }
 
-  /** Tastatur: Escape schließt. */
-  function handleKeydown(event: KeyboardEvent) {
+  /**
+   * Tastatur: Escape schließt.
+   * @param {KeyboardEvent} event
+   */
+  function handleKeydown(event) {
     if (event.key === "Escape") open = false;
   }
 </script>
@@ -49,7 +73,7 @@
     type="button"
     class="flex h-10 w-full items-center justify-between gap-2 rounded-lg
            border border-gray-300 bg-white px-3 text-sm text-gray-900
-           outline-none transition focus:border-accent-500
+           outline-hidden transition focus:border-accent-500
            dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100"
     class:border-accent-500={open}
     on:click={() => (open = !open)}

@@ -14,6 +14,7 @@ mod terminal;
 mod web;
 
 use state::AppState;
+use tauri::Manager;
 use terminal::TerminalManager;
 
 /// Anwendungs-Einstiegspunkt.
@@ -32,6 +33,15 @@ fn main() {
     tauri::Builder::default()
         .manage(AppState::new())
         .manage(TerminalManager::default())
+        .setup(|app| {
+            // Systeminspektion im Hintergrund vorab anstoßen, ohne den
+            // Fensteraufbau zu blockieren.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                handle.state::<AppState>().system_info().await;
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::cmd_inspect_system,
             commands::cmd_ensure_network,

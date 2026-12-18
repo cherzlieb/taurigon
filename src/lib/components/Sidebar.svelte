@@ -1,4 +1,4 @@
-<script lang="ts">
+<script>
   import { page } from "$app/state";
   import { theme } from "#lib/stores/theme";
   import {
@@ -19,7 +19,12 @@
     { href: "/settings", label: "Einstellungen", icon: Settings },
   ];
 
-  function isActive(href: string, currentPath: string): boolean {
+  /**
+   * @param {string} href
+   * @param {string} currentPath
+   * @returns {boolean}
+   */
+  function isActive(href, currentPath) {
     if (href === "/") return currentPath === "/";
     return currentPath.startsWith(href);
   }

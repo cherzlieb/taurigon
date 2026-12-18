@@ -1,4 +1,4 @@
-<script lang="ts">
+<script>
   import { onMount } from "svelte";
   import { Database, Plus, Trash2, RotateCw, UserPlus, X } from "@lucide/svelte";
   import Select from "#lib/components/Select.svelte";
@@ -11,19 +11,23 @@
     createDatabase,
     dropDatabase,
     createDbUser,
-    type DbKind,
   } from "#lib/stores/databases";
 
-  const engines: { id: DbKind; name: string }[] = [
+  /** @typedef {import("#lib/stores/databases").DbKind} DbKind */
+
+  /** @type {{ id: DbKind; name: string }[]} */
+  const engines = [
     { id: "mariadb", name: "MariaDB" },
     { id: "postgres", name: "PostgreSQL" },
   ];
 
   // Formular: neue Datenbank
-  let newDbKind: DbKind = "mariadb";
+  /** @type {DbKind} */
+  let newDbKind = "mariadb";
   let newDbName = "";
   let creatingDb = false;
-  let dbError: string | null = null;
+  /** @type {string | null} */
+  let dbError = null;
 
   const engineOptions = engines.map((e) => ({ value: e.id, label: e.name }));
 
@@ -54,14 +58,20 @@
     }
 
   // User-Dialog
-  let userDialog: { kind: DbKind; database: string } | null = null;
+  /** @type {{ kind: DbKind; database: string } | null} */
+  let userDialog = null;
   let userName = "";
   let userPass = "";
   let creatingUser = false;
-  let userError: string | null = null;
+  /** @type {string | null} */
+  let userError = null;
   let userSuccess = false;
 
-  function openUserDialog(kind: DbKind, database: string) {
+  /**
+   * @param {DbKind} kind
+   * @param {string} database
+   */
+  function openUserDialog(kind, database) {
     userDialog = { kind, database };
     userName = "";
     userPass = "";
@@ -76,10 +86,14 @@
       return;
     }
     creatingUser = true;
+    // Dialog ist offen, solange dieser Handler erreichbar ist.
+    const dialog = /** @type {{ kind: DbKind; database: string }} */ (
+      userDialog
+    );
     try {
       await createDbUser(
-        userDialog!.kind,
-        userDialog!.database,
+        dialog.kind,
+        dialog.database,
         userName.trim(),
         userPass,
       );
@@ -147,7 +161,7 @@
           bind:value={newDbName}
           placeholder="meine_app"
           class="h-10 w-full rounded-lg border border-gray-300 bg-white px-3
-                 text-sm outline-none focus:border-accent-500
+                 text-sm outline-hidden focus:border-accent-500
                  dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100"
           on:keydown={(e) => e.key === "Enter" && handleCreateDb()}
         />
@@ -259,7 +273,7 @@
       <div class="mb-4 flex items-center justify-between">
         <h3 class="font-semibold">Benutzer für „{userDialog.database}"</h3>
         <button
-          class="rounded p-1 text-gray-400 hover:bg-gray-100
+          class="rounded-sm p-1 text-gray-400 hover:bg-gray-100
                  dark:hover:bg-gray-800"
           on:click={() => (userDialog = null)}
         >
@@ -296,7 +310,7 @@
               bind:value={userName}
               placeholder="app_user"
               class="h-10 w-full rounded-lg border border-gray-300 bg-white px-3
-                     text-sm outline-none focus:border-accent-500
+                     text-sm outline-hidden focus:border-accent-500
                      dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100"
             />
           </div>
@@ -313,7 +327,7 @@
               bind:value={userPass}
               placeholder="geheim"
               class="h-10 w-full rounded-lg border border-gray-300 bg-white px-3
-                     text-sm outline-none focus:border-accent-500
+                     text-sm outline-hidden focus:border-accent-500
                      dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100"
             />
           </div>

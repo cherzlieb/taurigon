@@ -8,25 +8,36 @@
 import { writable, get } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
 
-export type ServiceInfo = {
-  id: string;
-  name: string;
-  image: string;
-  host_port: number;
-};
+/**
+ * @typedef {object} ServiceInfo
+ * @property {string} id
+ * @property {string} name
+ * @property {string} image
+ * @property {number} host_port
+ */
 
-export type ServiceStatus = {
-  id: string;
-  state: "running" | "stopped" | "not_found";
-  host_port: number;
-};
+/**
+ * @typedef {object} ServiceStatus
+ * @property {string} id
+ * @property {"running" | "stopped" | "not_found"} state
+ * @property {number} host_port
+ */
 
-/** Statische Dienst-Metadaten (ändern sich nie zur Laufzeit). */
-export const services = writable<ServiceInfo[]>([]);
-/** Laufzeitstatus je Dienst-ID. */
-export const statuses = writable<Record<string, ServiceStatus>>({});
-/** Welche Dienste gerade eine Aktion ausführen. */
-export const busy = writable<Record<string, boolean>>({});
+/**
+ * Statische Dienst-Metadaten (ändern sich nie zur Laufzeit).
+ * @type {import("svelte/store").Writable<ServiceInfo[]>}
+ */
+export const services = writable([]);
+/**
+ * Laufzeitstatus je Dienst-ID.
+ * @type {import("svelte/store").Writable<Record<string, ServiceStatus>>}
+ */
+export const statuses = writable({});
+/**
+ * Welche Dienste gerade eine Aktion ausführen.
+ * @type {import("svelte/store").Writable<Record<string, boolean>>}
+ */
+export const busy = writable({});
 /** Erstladung läuft? */
 export const servicesLoading = writable(false);
 /** Läuft gerade ein manueller Status-Refresh? (für Button-Spinner) */
@@ -36,8 +47,11 @@ export const servicesRefreshing = writable(false);
 export async function refreshStatuses() {
   servicesRefreshing.set(true);
   try {
-    const list = await invoke<ServiceStatus[]>("cmd_service_status_all");
-    const map: Record<string, ServiceStatus> = {};
+    const list = /** @type {ServiceStatus[]} */ (
+      await invoke("cmd_service_status_all")
+    );
+    /** @type {Record<string, ServiceStatus>} */
+    const map = {};
     for (const s of list) map[s.id] = s;
     statuses.set(map);
   } catch (e) {
@@ -54,7 +68,9 @@ export async function loadServices() {
 
   try {
     if (!hasData) {
-      services.set(await invoke<ServiceInfo[]>("cmd_list_services"));
+      services.set(
+        /** @type {ServiceInfo[]} */ (await invoke("cmd_list_services")),
+      );
     }
     await refreshStatuses();
   } catch (e) {
@@ -74,15 +90,23 @@ export async function ensureServices() {
   }
 }
 
-/** Setzt den Busy-Zustand eines Dienstes. */
-function setBusy(id: string, value: boolean) {
+/**
+ * Setzt den Busy-Zustand eines Dienstes.
+ * @param {string} id
+ * @param {boolean} value
+ */
+function setBusy(id, value) {
   busy.update((b) => ({ ...b, [id]: value }));
 }
 
-/** Führt start/stop/restart aus und aktualisiert danach den Status. */
+/**
+ * Führt start/stop/restart aus und aktualisiert danach den Status.
+ * @param {string} id
+ * @param {"start" | "stop" | "restart"} action
+ */
 export async function serviceAction(
-  id: string,
-  action: "start" | "stop" | "restart",
+  id,
+  action,
 ) {
   setBusy(id, true);
   try {
@@ -96,8 +120,12 @@ export async function serviceAction(
   }
 }
 
-/** Entfernt einen Dienst (mit Rückfragen). */
-export async function removeService(id: string, name: string) {
+/**
+ * Entfernt einen Dienst (mit Rückfragen).
+ * @param {string} id
+ * @param {string} name
+ */
+export async function removeService(id, name) {
   const proceed = confirm(
     `Dienst "${name}" entfernen?\n\n` +
       `OK = weiter zu den Lösch-Optionen\n` +

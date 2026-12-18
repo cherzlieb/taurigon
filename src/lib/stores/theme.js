@@ -7,17 +7,23 @@
 import { writable } from "svelte/store";
 import { browser } from "$app/env";
 
-export type Theme = "light" | "dark";
+/** @typedef {"light" | "dark"} Theme */
 
-/** Liest das gespeicherte Theme oder fällt auf "dark" zurück. */
-function initialTheme(): Theme {
+/**
+ * Liest das gespeicherte Theme oder fällt auf "dark" zurück.
+ * @returns {Theme}
+ */
+function initialTheme() {
   if (!browser) return "dark";
   const stored = localStorage.getItem("theme");
   return stored === "light" || stored === "dark" ? stored : "dark";
 }
 
-/** Wendet das Theme auf das <html>-Element an. */
-function applyTheme(theme: Theme) {
+/**
+ * Wendet das Theme auf das <html>-Element an.
+ * @param {Theme} theme
+ */
+function applyTheme(theme) {
   if (!browser) return;
   const root = document.documentElement;
   if (theme === "dark") {
@@ -28,12 +34,15 @@ function applyTheme(theme: Theme) {
 }
 
 function createThemeStore() {
-  const { subscribe, set, update } = writable<Theme>(initialTheme());
+  const { subscribe, set, update } = writable(initialTheme());
 
   return {
     subscribe,
-    /** Setzt ein konkretes Theme. */
-    set(theme: Theme) {
+    /**
+     * Setzt ein konkretes Theme.
+     * @param {Theme} theme
+     */
+    set(theme) {
       if (browser) localStorage.setItem("theme", theme);
       applyTheme(theme);
       set(theme);
@@ -41,7 +50,8 @@ function createThemeStore() {
     /** Wechselt zwischen Dark und Light. */
     toggle() {
       update((current) => {
-        const next: Theme = current === "dark" ? "light" : "dark";
+        /** @type {Theme} */
+        const next = current === "dark" ? "light" : "dark";
         if (browser) localStorage.setItem("theme", next);
         applyTheme(next);
         return next;
