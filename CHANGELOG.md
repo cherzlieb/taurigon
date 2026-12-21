@@ -9,6 +9,10 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+---
+
+## [0.5.0] – 2026-12-21
+
 ### Hinzugefügt
 
 - **HTTPS via mkcert:** Pro Projekt ein lokal vertrauenswürdiges Zertifikat
