@@ -8,6 +8,7 @@
 import { writable, derived, get } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
 import { confirmDialog } from "#lib/stores/dialog";
+import { toast, errorText } from "#lib/stores/toast";
 import { portErrorText } from "#lib/stores/port";
 import {
   webBusy,
@@ -144,9 +145,34 @@ export async function serviceAction(
     await refreshStatuses();
   } catch (e) {
     console.error(`${action} fehlgeschlagen:`, e);
-    alert(`Fehler: ${e}`);
+    toast.error(errorText("Aktion fehlgeschlagen", e));
   } finally {
     setBusy(id, false);
+  }
+}
+
+/** Läuft gerade „Alle starten/stoppen“? */
+export const bulkBusy = writable(false);
+
+/**
+ * Startet bzw. stoppt alle Datendienste nacheinander, die dafür in Frage
+ * kommen (Start: nicht laufende, Stopp: laufende).
+ * @param {"start" | "stop"} action
+ */
+export async function bulkServiceAction(action) {
+  if (get(bulkBusy)) return;
+  bulkBusy.set(true);
+  try {
+    const states = get(statuses);
+    const wanted = action === "start" ? "running" : "stopped";
+    for (const svc of get(services)) {
+      const running = states[svc.id]?.state === "running";
+      // Start: alles außer „läuft“; Stopp: nur „läuft“.
+      if ((wanted === "running") === running) continue;
+      await serviceAction(svc.id, action);
+    }
+  } finally {
+    bulkBusy.set(false);
   }
 }
 
@@ -180,7 +206,7 @@ export async function removeService(id, name) {
     await refreshStatuses();
   } catch (e) {
     console.error("Entfernen fehlgeschlagen:", e);
-    alert(`Fehler: ${e}`);
+    toast.error(errorText("Entfernen fehlgeschlagen", e));
   } finally {
     setBusy(id, false);
   }
@@ -266,6 +292,9 @@ export async function setServicePort(id, port) {
  * @property {string} name
  * @property {"running" | "stopped" | "not_found"} state
  * @property {number | null} host_port Nur beim Proxy gesetzt.
+ * @property {string} image Container-Image.
+ * @property {number} project_count Projekte, die die Komponente nutzen
+ *   (Proxy: alle, PHP-FPM: PHP-Projekte dieser Version).
  */
 
 /** @type {import("svelte/store").Writable<WebComponent[]>} */
@@ -364,6 +393,43 @@ export async function setProxyPort(port) {
   }
 }
 
+/** Anzeigetext je Aktion (für Fehlermeldungen). */
+const WEB_ACTION_LABEL = {
+  start: "Start",
+  stop: "Stopp",
+  restart: "Neustart",
+};
+
+/**
+ * Startet, stoppt oder startet eine einzelne Web-Komponente neu und lädt
+ * danach alle abhängigen Daten neu.
+ * @param {string} id
+ * @param {"start" | "stop" | "restart"} action
+ */
+export async function webComponentAction(id, action) {
+  if (isWebComponentLocked(id)) return;
+  setWebBusy(id, true);
+  try {
+    await invoke(`cmd_${action}_web_component`, { id });
+  } catch (e) {
+    console.error(`${action} fehlgeschlagen:`, e);
+    toast.error(errorText(`${WEB_ACTION_LABEL[action]} fehlgeschlagen`, e));
+  } finally {
+    await refreshAll();
+    setWebBusy(id, false);
+  }
+}
+
+/**
+ * Liest die letzten Log-Zeilen eines Containers.
+ * @param {string} id Dienst-Kennung (`mariadb` …) oder Web-Komponente (`proxy`, `php83` …).
+ * @param {number} [tail]
+ * @returns {Promise<string>}
+ */
+export async function fetchLogs(id, tail = 200) {
+  return /** @type {string} */ (await invoke("cmd_container_logs", { id, tail }));
+}
+
 /**
  * Entfernt den Container einer Web-Komponente (mit Rückfrage).
  * @param {string} id
@@ -393,7 +459,7 @@ export async function removeWebComponent(id, name) {
     await invoke("cmd_remove_web_component", { id });
   } catch (e) {
     console.error("Entfernen fehlgeschlagen:", e);
-    alert(`Fehler: ${e}`);
+    toast.error(errorText("Entfernen fehlgeschlagen", e));
   } finally {
     await refreshAll();
     setWebBusy(id, false);

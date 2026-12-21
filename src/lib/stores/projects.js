@@ -4,6 +4,7 @@
 import { writable, get } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
 import { confirmDialog } from "#lib/stores/dialog";
+import { toast, errorText } from "#lib/stores/toast";
 
 /**
  * @typedef {object} Project
@@ -133,10 +134,112 @@ export async function deleteProject(id, name) {
     await invoke("cmd_delete_project", { id, deleteFiles: result.option });
   } catch (e) {
     console.error("Projekt löschen fehlgeschlagen:", e);
-    alert(`Projekt konnte nicht gelöscht werden:\n${e}`);
+    toast.error(errorText("Projekt konnte nicht gelöscht werden", e));
   }
   // Liste in jedem Fall neu laden – auch ein Teilerfolg soll sichtbar sein.
   await loadProjects();
+}
+
+/**
+ * Löscht mehrere Projekte nach einer gemeinsamen Rückfrage (optional inkl.
+ * Dateien). Fehler bei einzelnen Projekten brechen den Rest nicht ab; am Ende
+ * gibt es eine Zusammenfassung.
+ * @param {{ id: number; name: string }[]} items
+ * @returns {Promise<boolean>} `true`, wenn gelöscht wurde (nicht abgebrochen).
+ */
+export async function deleteProjects(items) {
+  if (items.length === 0) return false;
+  const preview = items
+    .slice(0, 5)
+    .map((p) => `„${p.name}“`)
+    .join(", ");
+  const more = items.length > 5 ? ` und ${items.length - 5} weitere` : "";
+  const result = await confirmDialog({
+    title: `${items.length} Projekte löschen?`,
+    message:
+      `${preview}${more} werden aus der Liste entfernt. Die Projektdateien ` +
+      "bleiben erhalten, sofern du sie nicht ausdrücklich mitlöschst.",
+    confirmLabel: `${items.length} Projekte löschen`,
+    danger: true,
+    option: {
+      label: "Projektdateien ebenfalls löschen",
+      hint: "Unwiderruflich – die Projektordner werden gelöscht.",
+      confirmLabel: `${items.length} Projekte inkl. Dateien löschen`,
+    },
+  });
+  if (!result) return false;
+
+  /** @type {string[]} */
+  const failed = [];
+  for (const { id, name } of items) {
+    try {
+      await invoke("cmd_delete_project", { id, deleteFiles: result.option });
+    } catch (e) {
+      console.error(`Projekt ${name} löschen fehlgeschlagen:`, e);
+      failed.push(name);
+    }
+  }
+  // Liste in jedem Fall neu laden – auch ein Teilerfolg soll sichtbar sein.
+  await loadProjects();
+
+  const done = items.length - failed.length;
+  if (failed.length === 0) {
+    toast.success(`${done} Projekte gelöscht.`);
+  } else {
+    toast.error(
+      `${done} von ${items.length} Projekten gelöscht. Fehlgeschlagen: ${failed.join(", ")}`,
+    );
+  }
+  return true;
+}
+
+/**
+ * Filtert Projekte nach Name oder Domain (Groß-/Kleinschreibung egal).
+ * Ein leerer Suchtext liefert alle Projekte.
+ * @param {Project[]} list
+ * @param {string} query
+ * @returns {Project[]}
+ */
+export function filterProjects(list, query) {
+  const q = query.trim().toLowerCase();
+  if (!q) return list;
+  return list.filter(
+    (p) => p.name.toLowerCase().includes(q) || p.domain.toLowerCase().includes(q),
+  );
+}
+
+/**
+ * Ändert die PHP-Version eines Projekts (Backend lädt die Web-Konfiguration
+ * neu) und aktualisiert die Liste.
+ * @param {number} id
+ * @param {string} phpVersion
+ * @returns {Promise<boolean>} `true` bei Erfolg.
+ */
+export async function updateProjectPhp(id, phpVersion) {
+  try {
+    await invoke("cmd_update_project_php", { id, phpVersion });
+    toast.success(`PHP-Version auf ${phpVersion} gesetzt.`);
+    return true;
+  } catch (e) {
+    console.error("PHP-Version ändern fehlgeschlagen:", e);
+    toast.error(errorText("PHP-Version konnte nicht geändert werden", e));
+    return false;
+  } finally {
+    // Auch nach einem Fehler neu laden – die Version kann gespeichert sein.
+    await loadProjects();
+  }
+}
+
+/**
+ * Öffnet den Projektordner im Dateimanager.
+ * @param {number} id
+ */
+export async function openProjectFolder(id) {
+  try {
+    await invoke("cmd_open_project_folder", { id });
+  } catch (e) {
+    toast.error(errorText("Ordner konnte nicht geöffnet werden", e));
+  }
 }
 
 /**
@@ -148,7 +251,7 @@ export async function openInEditor(path, editorCommand) {
   try {
     await invoke("cmd_open_in_editor", { path, editorCommand });
   } catch (e) {
-    alert(`Editor konnte nicht geöffnet werden:\n${e}`);
+    toast.error(errorText("Editor konnte nicht geöffnet werden", e));
   }
 }
 
@@ -187,7 +290,7 @@ export async function startWeb() {
     await invoke("cmd_start_web");
     await loadWebStatus();
   } catch (e) {
-    alert(`Web-Start fehlgeschlagen:\n${e}`);
+    toast.error(errorText("Web-Start fehlgeschlagen", e));
   } finally {
     webBusy.set(false);
   }
@@ -200,7 +303,7 @@ export async function stopWeb() {
     await invoke("cmd_stop_web");
     await loadWebStatus();
   } catch (e) {
-    alert(`Web-Stopp fehlgeschlagen:\n${e}`);
+    toast.error(errorText("Web-Stopp fehlgeschlagen", e));
   } finally {
     webBusy.set(false);
   }
@@ -220,6 +323,6 @@ export async function openProject(domain) {
     proxyPort.set(port);
     await invoke("cmd_open_url", { url: `http://${domain}:${port}` });
   } catch (e) {
-    alert(`Projekt konnte nicht geöffnet werden:\n${e}`);
+    toast.error(errorText("Projekt konnte nicht geöffnet werden", e));
   }
 }

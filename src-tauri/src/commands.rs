@@ -252,6 +252,62 @@ pub async fn cmd_delete_project(
     Ok(())
 }
 
+/// Ändert die PHP-Version eines Projekts und lädt die Web-Konfiguration neu.
+///
+/// Läuft der Proxy, wird bei Bedarf der PHP-FPM-Container der neuen Version
+/// angelegt/gestartet und Nginx neu geladen; sonst greift die Änderung beim
+/// nächsten Start des Web-Stacks.
+///
+/// # Arguments
+/// * `id`          - Projekt-ID.
+/// * `php_version` - Neue Version, z. B. "8.4" (Allowlist-geprüft).
+#[tauri::command]
+pub async fn cmd_update_project_php(
+    state: State<'_, AppState>,
+    id: i64,
+    php_version: String,
+) -> Result<(), String> {
+    // Berührt vHost + PHP-FPM-Container → Lebenszyklus-Sperre.
+    let _ops = state.lock_ops().await;
+    let projects = {
+        let conn = state.db();
+        let manager = ProjectManager::new(&conn);
+        manager.set_php_version(id, &php_version)?;
+        manager.list()?
+    };
+    let info = state.system_info().await;
+    let engine = create_engine(&info).map_err(|e| e.to_string())?;
+    WebManager::new(engine.as_ref())
+        .reload(&projects)
+        .await
+        .map_err(|e| format!("Die Version wurde gespeichert, die Web-Konfiguration konnte aber nicht neu geladen werden: {e}"))
+}
+
+/// Öffnet das Verzeichnis eines Projekts im Dateimanager (via `xdg-open`).
+///
+/// Der Pfad kommt aus der Projektdatenbank, nicht vom Frontend – so lässt
+/// sich darüber kein beliebiger Pfad öffnen.
+#[tauri::command]
+pub fn cmd_open_project_folder(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    let path = {
+        let conn = state.db();
+        ProjectManager::new(&conn)
+            .list()?
+            .into_iter()
+            .find(|p| p.id == id)
+            .map(|p| p.path)
+            .ok_or_else(|| "Das Projekt wurde nicht gefunden.".to_string())?
+    };
+    if !std::path::Path::new(&path).is_dir() {
+        return Err(format!("Das Projektverzeichnis existiert nicht: {path}"));
+    }
+    std::process::Command::new("xdg-open")
+        .arg(&path)
+        .spawn()
+        .map_err(|e| format!("Ordner konnte nicht geöffnet werden: {e}"))?;
+    Ok(())
+}
+
 // ============================================================================
 //  Editor
 // ============================================================================
@@ -419,10 +475,102 @@ pub async fn cmd_list_web_components(
     state: State<'_, AppState>,
 ) -> Result<Vec<WebComponentInfo>, String> {
     let proxy_port = load_ports(&state)?.proxy();
+    let projects = {
+        let conn = state.db();
+        ProjectManager::new(&conn).list()?
+    };
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
     let web = WebManager::new(engine.as_ref());
-    web.components(proxy_port).await.map_err(|e| e.to_string())
+    web.components(proxy_port, &projects)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Parst die Kennung einer Web-Komponente.
+fn parse_web_component(id: &str) -> Result<WebComponent, String> {
+    WebComponent::from_id(id).ok_or_else(|| format!("Unbekannte Web-Komponente: {id}"))
+}
+
+/// Startet eine einzelne Web-Komponente (legt den Container bei Bedarf an).
+///
+/// # Arguments
+/// * `id` - "proxy" oder "php" + Version ohne Punkt, siehe [`WebComponent::all`].
+#[tauri::command]
+pub async fn cmd_start_web_component(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let component = parse_web_component(&id)?;
+    let _ops = state.lock_ops().await;
+    let projects = {
+        let conn = state.db();
+        ProjectManager::new(&conn).list()?
+    };
+    let proxy_port = load_ports(&state)?.proxy();
+    let info = state.system_info().await;
+    let engine = create_engine(&info).map_err(|e| e.to_string())?;
+    WebManager::new(engine.as_ref())
+        .start_component(component, &projects, proxy_port)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Stoppt eine einzelne Web-Komponente (Container bleibt erhalten).
+#[tauri::command]
+pub async fn cmd_stop_web_component(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let component = parse_web_component(&id)?;
+    let _ops = state.lock_ops().await;
+    let info = state.system_info().await;
+    let engine = create_engine(&info).map_err(|e| e.to_string())?;
+    WebManager::new(engine.as_ref())
+        .stop_component(component)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Startet eine einzelne Web-Komponente neu (oder startet sie, falls sie
+/// nicht läuft).
+#[tauri::command]
+pub async fn cmd_restart_web_component(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    let component = parse_web_component(&id)?;
+    let _ops = state.lock_ops().await;
+    let projects = {
+        let conn = state.db();
+        ProjectManager::new(&conn).list()?
+    };
+    let proxy_port = load_ports(&state)?.proxy();
+    let info = state.system_info().await;
+    let engine = create_engine(&info).map_err(|e| e.to_string())?;
+    WebManager::new(engine.as_ref())
+        .restart_component(component, &projects, proxy_port)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Liefert die letzten Log-Zeilen eines Containers.
+///
+/// # Arguments
+/// * `id`   - Dienst-Kennung ("mariadb", "postgres", "redis") oder Web-Komponente
+///   ("proxy", "php83", …). Beliebige Container-Namen sind nicht möglich.
+/// * `tail` - Anzahl der letzten Zeilen (begrenzt auf
+///   [`crate::engine::MAX_LOG_LINES`]).
+#[tauri::command]
+pub async fn cmd_container_logs(
+    state: State<'_, AppState>,
+    id: String,
+    tail: u32,
+) -> Result<String, String> {
+    let name = if let Some(kind) = ServiceKind::from_id(&id) {
+        kind.container_name()
+    } else {
+        parse_web_component(&id)?.container_name()
+    };
+    let info = state.system_info().await;
+    let engine = create_engine(&info).map_err(|e| e.to_string())?;
+    crate::engine::container_logs(engine.as_ref(), &name, tail)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Liefert die angebotenen PHP-Versionen (neueste zuerst) mit

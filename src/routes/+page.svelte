@@ -8,6 +8,9 @@
     CircleCheck,
     CircleX,
     RefreshCw,
+    Server,
+    Globe,
+    FolderGit2,
   } from "@lucide/svelte";
   import {
     systemInfo,
@@ -17,8 +20,29 @@
     loadSystemInfo,
   } from "#lib/stores/system";
 
+  import { services, statuses, ensureServices } from "#lib/stores/services";
+  import {
+    projects,
+    webRunning,
+    ensureProjects,
+    loadWebStatus,
+  } from "#lib/stores/projects";
+
   // Beim ersten Besuch laden, bei weiteren Cache nutzen (+ Hintergrund-Refresh).
   onMount(ensureSystemInfo);
+
+  // Schnellstatus erst laden, wenn eine Engine da ist (sonst nur Fehler).
+  let quickLoaded = false;
+  $: if ($systemInfo?.is_ready && !quickLoaded) {
+    quickLoaded = true;
+    ensureServices();
+    ensureProjects();
+    loadWebStatus();
+  }
+
+  $: runningServices = $services.filter(
+    (s) => $statuses[s.id]?.state === "running",
+  ).length;
 </script>
 
 <main class="mx-auto max-w-4xl px-8 py-8">
@@ -172,5 +196,54 @@
         {/if}
       </div>
     </div>
+
+    <!-- Schnellstatus mit Sprungmarken -->
+    {#if $systemInfo.is_ready}
+      <h2
+        class="mt-8 mb-3 text-sm font-semibold tracking-wide text-gray-500 uppercase"
+      >
+        Schnellstatus
+      </h2>
+      <div class="grid gap-4 sm:grid-cols-3">
+        <a
+          href="/services"
+          class="rounded-xl border border-gray-200 bg-white p-4 transition
+                 hover:border-accent-500 dark:border-gray-800 dark:bg-gray-900"
+        >
+          <p class="mb-2 flex items-center gap-2 text-sm font-medium text-gray-500 dark:text-gray-400">
+            <Server size={18} /> Dienste
+          </p>
+          <p class="text-lg font-semibold">
+            {runningServices} von {$services.length} laufen
+          </p>
+        </a>
+        <a
+          href="/services"
+          class="rounded-xl border border-gray-200 bg-white p-4 transition
+                 hover:border-accent-500 dark:border-gray-800 dark:bg-gray-900"
+        >
+          <p class="mb-2 flex items-center gap-2 text-sm font-medium text-gray-500 dark:text-gray-400">
+            <Globe size={18} /> Web-Stack
+          </p>
+          <p
+            class="text-lg font-semibold {$webRunning
+              ? 'text-status-running'
+              : 'text-gray-400'}"
+          >
+            {$webRunning ? "Läuft" : "Gestoppt"}
+          </p>
+        </a>
+        <a
+          href="/projects"
+          class="rounded-xl border border-gray-200 bg-white p-4 transition
+                 hover:border-accent-500 dark:border-gray-800 dark:bg-gray-900"
+        >
+          <p class="mb-2 flex items-center gap-2 text-sm font-medium text-gray-500 dark:text-gray-400">
+            <FolderGit2 size={18} /> Projekte
+          </p>
+          <p class="text-lg font-semibold">{$projects.length}</p>
+        </a>
+      </div>
+    {/if}
   {/if}
 </main>

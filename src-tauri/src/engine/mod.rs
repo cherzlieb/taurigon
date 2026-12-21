@@ -82,6 +82,10 @@ pub enum EngineError {
     /// er gehört nicht uns und wird daher nicht verändert.
     #[error("Container „{0}“ wurde nicht von Taurigon angelegt und wird nicht verändert.")]
     NotManaged(String),
+
+    /// Ein Container existiert nicht (Meldung ist nutzerverständlich).
+    #[error("{0}")]
+    ContainerMissing(String),
 }
 
 /// Bequemer Result-Alias für dieses Modul.
@@ -324,6 +328,20 @@ pub trait ContainerEngine: Send + Sync {
     /// * `name` - Container-Name.
     /// * `cmd`  - Kommando + Argumente (z. B. `["nginx", "-s", "reload"]`).
     async fn exec(&self, name: &str, cmd: &[&str]) -> EngineResult<String>;
+
+    /// Liefert die letzten `tail` Log-Zeilen eines Containers (stdout und
+    /// stderr zeitlich zusammengeführt, mit Zeitstempel).
+    ///
+    /// Standardmäßig nicht unterstützt; Podman und Docker überschreiben das.
+    ///
+    /// # Arguments
+    /// * `name` - Container-Name.
+    /// * `tail` - Anzahl der letzten Zeilen.
+    async fn logs(&self, _name: &str, _tail: u32) -> EngineResult<String> {
+        Err(EngineError::Io(
+            "Logs werden von dieser Engine nicht unterstützt".into(),
+        ))
+    }
 }
 
 // ============================================================================
@@ -365,6 +383,28 @@ pub async fn ensure_managed(engine: &dyn ContainerEngine, name: &str) -> EngineR
     } else {
         Err(EngineError::NotManaged(name.to_string()))
     }
+}
+
+/// Obergrenze für angeforderte Log-Zeilen (schützt vor riesigen Antworten).
+pub const MAX_LOG_LINES: u32 = 1000;
+
+/// Liefert die letzten Log-Zeilen eines Taurigon-Containers.
+///
+/// # Errors
+/// - [`EngineError::ContainerMissing`], wenn der Container nicht erstellt ist.
+/// - [`EngineError::NotManaged`] bei fremdem Container gleichen Namens.
+pub async fn container_logs(
+    engine: &dyn ContainerEngine,
+    name: &str,
+    tail: u32,
+) -> EngineResult<String> {
+    if engine.container_status(name).await?.state == ContainerState::NotFound {
+        return Err(EngineError::ContainerMissing(
+            "Der Container ist noch nicht erstellt – es gibt keine Logs.".into(),
+        ));
+    }
+    ensure_managed(engine, name).await?;
+    engine.logs(name, tail.clamp(1, MAX_LOG_LINES)).await
 }
 
 // ============================================================================
@@ -616,10 +656,76 @@ pub(crate) async fn cli_exec(binary: &str, name: &str, cmd: &[&str]) -> EngineRe
     run_cli(binary, args).await
 }
 
+/// Liest die letzten Log-Zeilen eines Containers (geteilte Implementierung).
+///
+/// `logs` trennt stdout und stderr (nginx schreibt z. B. Fehler auf stderr);
+/// mit `--timestamps` lassen sich beide Ströme wieder zeitlich ordnen, siehe
+/// [`merge_log_streams`].
+pub(crate) async fn cli_logs(binary: &str, name: &str, tail: u32) -> EngineResult<String> {
+    let args = [
+        "logs".to_string(),
+        "--timestamps".to_string(),
+        "--tail".to_string(),
+        tail.to_string(),
+        name.to_string(),
+    ];
+    let output = Command::new(binary)
+        .args(&args)
+        .output()
+        .await
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                EngineError::BinaryNotFound(binary.to_string())
+            } else {
+                EngineError::Io(e.to_string())
+            }
+        })?;
+
+    if !output.status.success() {
+        return Err(EngineError::CommandFailed {
+            command: format!("{binary} {}", args.join(" ")),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        });
+    }
+    Ok(merge_log_streams(&output.stdout, &output.stderr))
+}
+
+/// Führt stdout und stderr eines `logs --timestamps`-Aufrufs zu einem Text
+/// zusammen, sortiert nach dem Zeitstempel am Zeilenanfang (stabil, d. h.
+/// Zeilen mit gleichem Zeitstempel behalten ihre Reihenfolge).
+pub(crate) fn merge_log_streams(stdout: &[u8], stderr: &[u8]) -> String {
+    let out = String::from_utf8_lossy(stdout);
+    let err = String::from_utf8_lossy(stderr);
+    let mut lines: Vec<&str> = out.lines().chain(err.lines()).collect();
+    lines.sort_by_key(|l| l.split_whitespace().next().unwrap_or("").to_string());
+    let mut text = lines.join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::services::catalog::ServiceKind;
+
+    #[test]
+    fn log_streams_are_merged_by_timestamp() {
+        let out = b"2026-01-01T10:00:01Z access 1\n2026-01-01T10:00:03Z access 2\n";
+        let err = b"2026-01-01T10:00:02Z error 1\n";
+        assert_eq!(
+            merge_log_streams(out, err),
+            "2026-01-01T10:00:01Z access 1\n\
+             2026-01-01T10:00:02Z error 1\n\
+             2026-01-01T10:00:03Z access 2\n"
+        );
+    }
+
+    #[test]
+    fn empty_logs_give_empty_text() {
+        assert_eq!(merge_log_streams(b"", b""), "");
+    }
 
     /// Liefert alle Werte, die direkt auf das Flag `flag` folgen.
     fn values_of<'a>(args: &'a [String], flag: &str) -> Vec<&'a str> {

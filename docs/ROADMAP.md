@@ -3,7 +3,7 @@
 Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 [Changelog](../CHANGELOG.md).
 
-**Legende:** ✅ fertig · 🚧 in Arbeit · ⬜ geplant
+**Legende:** ✅ fertig · 🚧 in Arbeit · ⬜ geplant · 💡 Idee (noch nicht geplant)
 
 ---
 
@@ -59,6 +59,29 @@ Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 - ⬜ Windows-Support (WSL2-Backend)
 - ⬜ Weitere Dienste (MongoDB, Elasticsearch, …)
 - ⬜ Projekt-Import (bestehende Verzeichnisse einbinden)
+
+---
+
+## Ideen 💡
+
+Noch nicht geplant – erst bewerten, dann ggf. in einen Step aufnehmen.
+
+- 💡 **Eigene Dienste aus beliebigen Images:** Image:Tag, Ports,
+  Umgebungsvariablen und Volume selbst festlegen; Taurigon legt den Container
+  wie die Katalog-Dienste an (Label, nur `127.0.0.1`, Port-Prüfung). Der
+  bestehende Dienst-Katalog könnte darauf als Vorlagen aufbauen.
+  Voraussetzung: gemeinsamer Container-Lebenszyklus für `services` und `web`.
+- 💡 **Docker-Hub-Suche:** Images und Tags über die vorhandene CLI suchen
+  (`podman search`, `--list-tags`), ohne zusätzliche HTTP-Crate. Anonyme
+  Rate-Limits beachten; offline bleibt die manuelle Eingabe.
+- 💡 **Eigene Dockerfiles:** Image aus einem Projektordner bauen
+  (`podman/docker build`). Braucht Live-Ausgabe per Tauri-Events (siehe
+  Pull-Progress unten).
+- 💡 **Compose-Dateien:** Ein direktes `compose up` würde die Härtung umgehen
+  (Ports auf `0.0.0.0`, `privileged`, Host-Mounts, kein Taurigon-Label) und
+  hängt vom installierten Compose-Werkzeug ab. Denkbar wäre ein „Compose
+  importieren“, das nur Image, Ports, Variablen und Volumes übernimmt und
+  daraus eigene Dienste macht.
 
 ---
 
