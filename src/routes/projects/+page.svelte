@@ -1,21 +1,34 @@
 <script>
   import { onMount } from "svelte";
-  import { FolderGit2, Plus, CodeXml, Trash2, Globe, ChevronDown, ExternalLink, Power, SquareTerminal, X } from "@lucide/svelte";
+  import { FolderGit2, Plus, CodeXml, Trash2, Globe, ChevronDown, ExternalLink, Power, SquareTerminal, X, TriangleAlert } from "@lucide/svelte";
   import {
     projects,
     projectsLoading,
     ensureProjects,
+    phpVersions,
+    phpVersionsLoading,
+    loadPhpVersions,
     createProject,
     deleteProject,
     openInEditor,
     webRunning,
     webBusy,
+    proxyPort,
     loadWebStatus,
+    loadProxyPort,
     startWeb,
     stopWeb,
     openProject,
   } from "#lib/stores/projects";
+  import { webStackLocked } from "#lib/stores/services";
   import { editorCommand } from "#lib/stores/settings";
+  import {
+    phpVersionOptions,
+    findPhpVersion,
+    defaultPhpVersion,
+    deprecationNotice,
+    projectPhpStatus,
+  } from "#lib/stores/php";
   import Select from "#lib/components/Select.svelte";
   import Terminal from "#lib/components/Terminal.svelte";
 
@@ -45,12 +58,26 @@
   let name = "";
   /** @type {"php" | "static"} */
   let projectType = "php";
-  let phpVersion = "8.3";
+  /** Gewählte PHP-Version ("" = noch keine, z. B. solange die Liste lädt). */
+  let phpVersion = "";
   let creating = false;
   /** @type {string | null} */
   let formError = null;
 
-  const phpVersions = ["8.2", "8.3", "8.4"];
+  // Vorauswahl setzen, sobald die Versionen geladen sind. Eine Wahl des
+  // Nutzers bleibt erhalten, solange es die Version noch gibt.
+  $: if ($phpVersions.length > 0 && !findPhpVersion($phpVersions, phpVersion)) {
+    phpVersion = defaultPhpVersion($phpVersions) ?? "";
+  }
+
+  // Ohne PHP-Versionen lässt sich nur ein statisches Projekt anlegen.
+  $: phpUnavailable = projectType === "php" && $phpVersions.length === 0;
+
+  // Hinweis zur gewählten Version (nur bei veralteten Versionen).
+  $: phpNotice =
+    projectType === "php"
+      ? deprecationNotice(findPhpVersion($phpVersions, phpVersion))
+      : null;
 
   // Fehler automatisch löschen, sobald der Nutzer etwas eintippt.
   $: if (name.trim()) formError = null;
@@ -61,6 +88,8 @@
       formError = "Bitte einen Projektnamen eingeben.";
       return;
     }
+    // Ohne PHP-Version nicht anlegen; der Hinweis darunter erklärt den Grund.
+    if (projectType === "php" && !phpVersion) return;
     creating = true;
     try {
       await createProject(
@@ -81,11 +110,11 @@
     { value: "php", label: "PHP" },
     { value: "static", label: "Statisch (HTML)" },
   ];
-  const phpVersionOptions = phpVersions.map((v) => ({ value: v, label: v }));
+  $: phpOptions = phpVersionOptions($phpVersions);
 
   onMount(async () => {
-    await ensureProjects();
-    await loadWebStatus();
+    await Promise.all([ensureProjects(), loadPhpVersions()]);
+    await Promise.all([loadWebStatus(), loadProxyPort()]);
   });
 </script>
 
@@ -112,7 +141,9 @@
         <p class="text-sm font-medium">
           Webserver {$webRunning ? "läuft" : "gestoppt"}
         </p>
-        <p class="text-xs text-gray-500">Nginx-Proxy auf Port 8080</p>
+        <p class="text-xs text-gray-500">
+          Nginx-Proxy{$proxyPort ? ` auf Port ${$proxyPort}` : ""}
+        </p>
       </div>
     </div>
     {#if $webRunning}
@@ -121,7 +152,7 @@
                text-sm font-medium text-status-stopped transition
                hover:bg-status-stopped/20 disabled:opacity-50"
         on:click={stopWeb}
-        disabled={$webBusy}
+        disabled={$webStackLocked}
       >
         <Power size={15} /> Stoppen
       </button>
@@ -131,7 +162,7 @@
                text-sm font-medium text-status-running transition
                hover:bg-status-running/20 disabled:opacity-50"
         on:click={startWeb}
-        disabled={$webBusy}
+        disabled={$webStackLocked}
       >
         <Power size={15} /> {$webBusy ? "Startet …" : "Starten"}
       </button>
@@ -186,19 +217,28 @@
       <!-- PHP-Version (nur bei PHP) -->
       {#if projectType === "php"}
         <div>
-          <label
-            for="php-version"
-            class="mb-1 block text-xs font-medium text-gray-500"
-          >
-            PHP-Version
-          </label>
-          <div class="w-24">
-            <Select
-              id="php-version"
-              options={phpVersionOptions}
-              bind:value={phpVersion}
-            />
-          </div>
+          {#if $phpVersions.length > 0}
+            <label
+              for="php-version"
+              class="mb-1 block text-xs font-medium text-gray-500"
+            >
+              PHP-Version
+            </label>
+            <div class="w-48">
+              <Select
+                id="php-version"
+                options={phpOptions}
+                bind:value={phpVersion}
+              />
+            </div>
+          {:else}
+            <p class="mb-1 text-xs font-medium text-gray-500">PHP-Version</p>
+            <p
+              class="flex h-10 items-center text-sm text-gray-500 dark:text-gray-400"
+            >
+              {$phpVersionsLoading ? "Wird geladen …" : "Nicht verfügbar"}
+            </p>
+          {/if}
         </div>
       {/if}
 
@@ -208,7 +248,7 @@
                text-sm font-medium text-white transition hover:bg-accent-500
                disabled:opacity-50"
         on:click={handleCreate}
-        disabled={creating}
+        disabled={creating || phpUnavailable}
       >
         <Plus size={16} />
         {creating ? "Erstelle …" : "Anlegen"}
@@ -216,13 +256,27 @@
     </div>
 
     <!-- Domain-Vorschau + Fehler in eigener Zeile (kein Springen des Layouts) -->
-    <div class="mt-2 min-h-[1.25rem] text-xs">
+    <div class="mt-2 min-h-[1.25rem] space-y-1 text-xs">
       {#if formError}
-        <span class="text-status-stopped">{formError}</span>
+        <p class="text-status-stopped">{formError}</p>
       {:else if name.trim()}
-        <span class="text-gray-500">
+        <p class="text-gray-500">
           → {name.trim().toLowerCase()}.localhost
-        </span>
+        </p>
+      {/if}
+      {#if phpUnavailable && !$phpVersionsLoading}
+        <p class="text-status-stopped" role="status">
+          Die PHP-Versionen konnten nicht geladen werden. PHP-Projekte lassen
+          sich gerade nicht anlegen, statische Projekte schon.
+        </p>
+      {:else if phpNotice}
+        <p
+          class="flex items-center gap-1.5 text-amber-700 dark:text-amber-400"
+          role="status"
+        >
+          <TriangleAlert size={13} class="shrink-0" aria-hidden="true" />
+          {phpNotice}
+        </p>
       {/if}
     </div>
   </section>
@@ -247,6 +301,10 @@
   {:else}
     <div class="space-y-3">
       {#each $projects as project (project.id)}
+        {@const phpStatus =
+          project.project_type === "php"
+            ? projectPhpStatus($phpVersions, project.php_version)
+            : null}
         <div
           class="flex items-center justify-between rounded-xl border
                  border-gray-200 bg-white p-4
@@ -271,6 +329,18 @@
                     ? `PHP ${project.php_version}`
                     : "Statisch"}
                 </span>
+                {#if phpStatus}
+                  <span
+                    class="rounded-sm px-1.5 py-0.5
+                           {phpStatus.kind === 'unsupported'
+                      ? 'bg-red-100 text-red-800 dark:bg-red-500/15 dark:text-red-300'
+                      : 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'}"
+                    title={phpStatus.notice}
+                  >
+                    {phpStatus.label}
+                    <span class="sr-only">– {phpStatus.notice}</span>
+                  </span>
+                {/if}
               </div>
             </div>
           </div>

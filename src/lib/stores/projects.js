@@ -3,6 +3,7 @@
  */
 import { writable, get } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
+import { confirmDialog } from "#lib/stores/dialog";
 
 /**
  * @typedef {object} Project
@@ -32,6 +33,46 @@ export async function loadProjects() {
   }
 }
 
+
+/**
+ * Verfügbare PHP-Versionen (vom Backend, neueste zuerst). Bleibt leer, wenn
+ * das Laden fehlschlägt – dann lassen sich nur statische Projekte anlegen.
+ * @type {import("svelte/store").Writable<import("#lib/stores/php").PhpVersion[]>}
+ */
+export const phpVersions = writable([]);
+/** Werden die PHP-Versionen gerade geladen? */
+export const phpVersionsLoading = writable(false);
+
+/** @type {Promise<void> | null} */
+let phpVersionsRequest = null;
+
+/**
+ * Lädt die PHP-Versionen einmalig. Nach einem Fehler wird beim nächsten
+ * Aufruf erneut versucht; parallele Aufrufe teilen sich eine Anfrage.
+ * @returns {Promise<void>}
+ */
+export function loadPhpVersions() {
+  if (get(phpVersions).length > 0) return Promise.resolve();
+  if (phpVersionsRequest) return phpVersionsRequest;
+  phpVersionsLoading.set(true);
+  phpVersionsRequest = (async () => {
+    try {
+      const list = await invoke("cmd_php_versions");
+      phpVersions.set(
+        Array.isArray(list)
+          ? /** @type {import("#lib/stores/php").PhpVersion[]} */ (list)
+          : [],
+      );
+    } catch (e) {
+      console.error("PHP-Versionen laden fehlgeschlagen:", e);
+      phpVersions.set([]);
+    } finally {
+      phpVersionsLoading.set(false);
+      phpVersionsRequest = null;
+    }
+  })();
+  return phpVersionsRequest;
+}
 
 /** Lädt nur beim ersten Mal, danach Hintergrund-Refresh. */
 export async function ensureProjects() {
@@ -68,21 +109,33 @@ export async function createProject(
 }
 
 /**
- * Löscht ein Projekt (mit Rückfrage zu den Dateien).
+ * Löscht ein Projekt (mit Rückfrage, optional inkl. Dateien).
  * @param {number} id
  * @param {string} name
  */
 export async function deleteProject(id, name) {
-  const proceed = confirm(`Projekt "${name}" löschen?`);
-  if (!proceed) return;
+  const result = await confirmDialog({
+    title: `Projekt „${name}“ löschen?`,
+    message:
+      "Das Projekt wird aus der Liste entfernt. Die Projektdateien bleiben " +
+      "erhalten, sofern du sie nicht ausdrücklich mitlöschst.",
+    confirmLabel: "Löschen",
+    danger: true,
+    option: {
+      label: "Projektdateien ebenfalls löschen",
+      hint: "Unwiderruflich – der Projektordner wird gelöscht.",
+      confirmLabel: "Löschen inkl. Dateien",
+    },
+  });
+  if (!result) return;
 
-  const deleteFiles = confirm(
-    `Sollen auch die DATEIEN von "${name}" gelöscht werden?\n\n` +
-      `OK = Dateien ebenfalls löschen (unwiderruflich!)\n` +
-      `Abbrechen = nur aus der Liste entfernen`,
-  );
-
-  await invoke("cmd_delete_project", { id, deleteFiles });
+  try {
+    await invoke("cmd_delete_project", { id, deleteFiles: result.option });
+  } catch (e) {
+    console.error("Projekt löschen fehlgeschlagen:", e);
+    alert(`Projekt konnte nicht gelöscht werden:\n${e}`);
+  }
+  // Liste in jedem Fall neu laden – auch ein Teilerfolg soll sichtbar sein.
   await loadProjects();
 }
 
@@ -103,6 +156,20 @@ export async function openInEditor(path, editorCommand) {
 export const webRunning = writable(false);
 /** Web-Aktion in Arbeit? */
 export const webBusy = writable(false);
+/**
+ * Effektiver Port des Nginx-Proxys (`null`, solange unbekannt).
+ * @type {import("svelte/store").Writable<number | null>}
+ */
+export const proxyPort = writable(null);
+
+/** Fragt den effektiven Proxy-Port ab. */
+export async function loadProxyPort() {
+  try {
+    proxyPort.set(/** @type {number} */ (await invoke("cmd_proxy_port")));
+  } catch (e) {
+    console.error("Proxy-Port laden fehlgeschlagen:", e);
+  }
+}
 
 /** Fragt den Web-Status ab. */
 export async function loadWebStatus() {
@@ -150,6 +217,7 @@ export async function openProject(domain) {
       await startWeb();
     }
     const port = /** @type {number} */ (await invoke("cmd_proxy_port"));
+    proxyPort.set(port);
     await invoke("cmd_open_url", { url: `http://${domain}:${port}` });
   } catch (e) {
     alert(`Projekt konnte nicht geöffnet werden:\n${e}`);

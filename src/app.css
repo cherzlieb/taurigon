@@ -6,7 +6,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* Akzentfarbe über CSS-Variablen (zur Laufzeit wechselbar, gesetzt in
-   app.html bzw. stores/accent.ts). "inline", damit der var()-Bezug direkt in
+   app.html bzw. stores/accent.js). "inline", damit der var()-Bezug direkt in
    den Utilities landet; Opacity-Modifier wie accent-600/10 funktionieren
    in v4 automatisch per color-mix(). */
 @theme inline {

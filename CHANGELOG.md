@@ -7,6 +7,82 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ---
 
+## [Unreleased]
+
+### Hinzugefügt
+
+- Eigener Bestätigungsdialog (`ConfirmDialog.svelte`, Store `dialog.js` mit
+  Promise-API `confirmDialog()`); per Tastatur bedienbar (Fokus startet auf
+  „Abbrechen“, Escape bricht ab, Fokus bleibt im Dialog); Schutz gegen
+  versehentliches Bestätigen per Doppelklick auf den Auslöser
+- Erste Frontend-Tests (`src/lib/stores/dialog.test.js`, ohne Zusatzpaket);
+  `bun run check` führt sie per `bun test` mit aus
+- **Ports anpassbar:** Der Host-Port von MariaDB, PostgreSQL, Redis und dem
+  Nginx-Proxy lässt sich auf der Dienste-Seite direkt am Dienst ändern
+  (`PortEditor.svelte`). Erlaubt sind 1024–65535; der Port darf nicht von
+  einem anderen Taurigon-Dienst genutzt werden und muss auf `127.0.0.1` frei
+  sein. Gespeichert wird in der neuen SQLite-Tabelle `port_overrides`; ohne
+  Eintrag gelten die Standardports (8306, 8432, 8379, Proxy 8080)
+- Beim Port-Wechsel wird der Container neu erzeugt (Daten in den Volumes
+  bleiben erhalten) und, falls er vorher lief, wieder gestartet. Schlägt der
+  Wechsel fehl, bleibt der alte Port; die Meldung nennt den Endzustand
+- **Web-Stack auf der Dienste-Seite:** Nginx-Proxy und PHP-FPM 8.2–8.6
+  mit Status und Proxy-Port; der gesamte Web-Stack lässt sich dort starten
+  und stoppen, einzelne Komponenten lassen sich entfernen (Konfiguration und
+  Projektdateien bleiben erhalten)
+- Neue Commands `cmd_set_service_port`, `cmd_set_proxy_port`,
+  `cmd_list_web_components` und `cmd_remove_web_component`
+- Frontend-Tests für die Port-Eingabe (`src/lib/stores/port.test.js`)
+- **PHP 8.5 und 8.6:** neue PHP-FPM-Versionen; 8.5 ist Standard für neue
+  Projekte. Die Versionsliste kommt aus einer einzigen Quelle im Backend
+  (`web/catalog.rs`, Command `cmd_php_versions`) inklusive Ende des
+  Security-Supports. Versionen, deren Support in weniger als 90 Tagen
+  endet, gelten als veraltet (aktuell 8.2, EOL 31.12.2026): Die Auswahl
+  kennzeichnet sie, das Formular zeigt einen Hinweis, und Projekte erhalten
+  ein Badge „veraltet“ bzw. „nicht unterstützt“, wenn ihre Version nicht
+  mehr angeboten wird
+
+### Geändert
+
+- Lösch-Abfragen für Dienste, Projekte und Datenbanken nutzen den neuen
+  Dialog statt verketteter `confirm()`-Aufrufe. Bei Diensten und Projekten
+  gibt es eine Checkbox „Persistente Daten ebenfalls löschen“ bzw.
+  „Projektdateien ebenfalls löschen“ (standardmäßig aus); der Button-Text
+  passt sich an
+- Die Projekte-Seite zeigt den tatsächlichen Proxy-Port statt fest 8080;
+  „Im Browser öffnen“ nutzt ebenfalls den eingestellten Port
+- Container-Aktionen (Starten, Stoppen, Entfernen, Port-Wechsel, Web-Stack)
+  werden im Backend nacheinander ausgeführt (`AppState::lock_ops`), damit
+  sich parallele Aktionen nicht in die Quere kommen
+
+### Behoben
+
+- Fehler beim Löschen von Projekten und Datenbanken werden jetzt angezeigt
+  statt stillschweigend verschluckt
+- Ist ein Port bereits belegt, meldet Taurigon das vor dem Start
+  verständlich (mit Hinweis auf die Dienste-Seite) statt eine Podman-/
+  Docker-Fehlermeldung durchzureichen
+- Ungültige Zeilen in `port_overrides` werden beim Laden einzeln
+  übersprungen (es gilt der Standardport), statt alle Dienst-Aktionen zu
+  blockieren
+
+### Sicherheit
+
+- Entfernen und Port-Wechsel fassen nur Container mit dem Label
+  `taurigon=true` an; ein fremder Container mit gleichem Namen wird nicht
+  gestoppt oder entfernt
+- Werte von Umgebungsvariablen (`-e KEY=VALUE`, z. B. Datenbank-Passwörter)
+  erscheinen in Fehlermeldungen von `run`/`create` nur noch als `KEY=***`
+
+### Hinweis
+
+Container, die vor 0.2.0 angelegt wurden, können ihre Ports noch an
+`0.0.0.0` veröffentlichen, bis sie einmal entfernt und neu erzeugt werden
+(siehe Upgrade-Hinweis bei 0.2.0). Ein Port-Wechsel erzeugt den Container
+ebenfalls neu.
+
+---
+
 ## [0.2.0] – 
 
 ### Hinzugefügt

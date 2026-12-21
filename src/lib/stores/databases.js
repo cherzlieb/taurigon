@@ -3,6 +3,7 @@
  */
 import { writable, get } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
+import { confirmDialog } from "#lib/stores/dialog";
 
 /** @typedef {"mariadb" | "postgres"} DbKind */
 /** @typedef {{ name: string }} DatabaseInfo */
@@ -78,11 +79,19 @@ export async function createDatabase(kind, name) {
  * @param {string} name
  */
 export async function dropDatabase(kind, name) {
-  const ok = confirm(
-    `Datenbank "${name}" wirklich löschen?\n\nDies ist unwiderruflich!`,
-  );
-  if (!ok) return;
-  await invoke("cmd_db_drop", { kind, name });
+  const result = await confirmDialog({
+    title: `Datenbank „${name}“ löschen?`,
+    message: "Alle Tabellen und Daten darin werden gelöscht. Dies ist unwiderruflich.",
+    confirmLabel: "Löschen",
+    danger: true,
+  });
+  if (!result) return;
+  try {
+    await invoke("cmd_db_drop", { kind, name });
+  } catch (e) {
+    console.error("Datenbank löschen fehlgeschlagen:", e);
+    alert(`Datenbank konnte nicht gelöscht werden:\n${e}`);
+  }
   await loadDatabases();
 }
 
