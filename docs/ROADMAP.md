@@ -26,12 +26,13 @@ Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 - ✅ „Im Browser öffnen" für Projekte
 - ✅ Integriertes Terminal (Basis)
 
-## Step 2 – Komfort 🚧
+## Step 2 – Komfort ✅
 
 - ✅ Datenbank-Wizard (DB + User + Rechte)
-- ⬜ SSL-Zertifikate via mkcert
+- ✅ SSL-Zertifikate via mkcert (pro Projekt, HTTPS-Proxy-Port 8443, CA-Installation im Terminal-Dock; unter WSL zusätzlich per Klick in den Windows-Zertifikatsspeicher)
 - ✅ Terminal-Politur (Tabs mit mehreren Sitzungen, Schriftgröße/Farbschema/Shell, Neustart)
-- ✅ Fenster-Einstellungen (Modus, gängige Größen oder eigene, eigene Titelleiste, Skalierung 50–250 %)
+- ✅ Fenster-Einstellungen (Modus, gängige Größen oder eigene, eigene Titelleiste, Skalierung per Schnellwahl Klein/Mittel/Groß = 100/125/150 % oder eigener Wert 100–250 %)
+- ✅ „Öffnen“/„Ordner öffnen“ mit verständlichen Fehlermeldungen (inkl. Hinweis bei ausgefallenem WSL-Interop)
 - ✅ Erweiterte Einstellungen (Projekt-Standards, Terminal, Autostart/Refresh, Engine-Wahl)
 - ✅ Bessere Lösch-Dialoge
 - ✅ Ports pro Dienst anpassbar (inkl. Belegt-Prüfung)

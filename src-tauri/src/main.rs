@@ -9,6 +9,7 @@ mod engine;
 mod ports;
 mod projects;
 mod services;
+mod ssl;
 mod state;
 mod system;
 mod terminal;
@@ -67,6 +68,12 @@ fn main() {
             commands::cmd_open_url,
             commands::cmd_proxy_port,
             commands::cmd_set_proxy_port,
+            commands::cmd_proxy_https_port,
+            commands::cmd_set_proxy_https_port,
+            commands::cmd_ssl_status,
+            commands::cmd_install_windows_ca,
+            commands::cmd_project_enable_https,
+            commands::cmd_project_disable_https,
             commands::cmd_list_web_components,
             commands::cmd_remove_web_component,
             commands::cmd_start_web_component,

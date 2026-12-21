@@ -4,6 +4,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { RotateCw } from "@lucide/svelte";
   import { terminalPalette } from "#lib/stores/preferences";
+  import { startupInput } from "#lib/stores/terminals";
 
   /** @typedef {import("@tauri-apps/api/event").UnlistenFn} UnlistenFn */
 
@@ -22,6 +23,11 @@
   export let mode = "dark";
   /** Ist dieses Terminal gerade sichtbar (aktiver Tab, Dock aufgeklappt)? */
   export let active = true;
+  /**
+   * Startbefehl, der nach dem ersten Start der Shell einmal eingegeben wird
+   * ("" = keiner). Bei „Neu starten“ wird er nicht wiederholt.
+   */
+  export let command = "";
 
   /** @type {HTMLDivElement} */
   let el;
@@ -38,6 +44,8 @@
   let destroyed = false;
   /** Ist der Shell-Prozess beendet? */
   let exited = false;
+  /** Wurde der Startbefehl schon gesendet? */
+  let commandSent = false;
 
   /** Passt das Terminal an die Containergröße an (nur wenn sichtbar). */
   function refit() {
@@ -49,6 +57,21 @@
     } catch (e) {
       console.error("Terminal-Größe anpassen fehlgeschlagen:", e);
     }
+  }
+
+  /**
+   * Tippt den Startbefehl einmalig in die Shell. Die PTY puffert die
+   * Eingabe, bis die Shell bereit ist; der Nutzer sieht Befehl und Ausgabe
+   * (z. B. eine sudo-Passwortabfrage) wie selbst eingegeben.
+   */
+  function sendStartupCommand() {
+    if (commandSent) return;
+    commandSent = true;
+    const data = startupInput(command);
+    if (!data) return;
+    invoke("cmd_terminal_write", { sessionId, data }).catch((e) => {
+      term?.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
+    });
   }
 
   /** Startet die Shell im Backend und meldet die aktuelle Größe. */
@@ -66,6 +89,7 @@
         rows: term.rows,
         cols: term.cols,
       }).catch(() => {});
+      sendStartupCommand();
     } catch (e) {
       term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
       exited = true;

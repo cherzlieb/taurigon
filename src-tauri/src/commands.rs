@@ -13,8 +13,10 @@ use crate::projects::model::Project;
 use crate::projects::ProjectManager;
 use crate::services::catalog::{ServiceInfoDto, ServiceKind};
 use crate::services::{ServiceManager, ServiceStatusDto};
+use crate::ssl::SslStatusDto;
 use crate::state::AppState;
 use crate::system::inspector::{ContainerEngineKind, SystemInfoDto};
+use crate::system::open::{self, OpenTarget};
 use crate::terminal::TerminalManager;
 use crate::web::catalog::{php_versions_today, PhpVersionDto, WebComponent};
 use crate::web::{WebComponentInfo, WebManager};
@@ -23,6 +25,22 @@ use crate::web::{WebComponentInfo, WebManager};
 /// Guard wird hier wieder freigegeben, also nie über `.await` gehalten).
 fn load_ports(state: &AppState) -> Result<EffectivePorts, String> {
     EffectivePorts::load(&state.db())
+}
+
+/// Port-Ziele des Proxys (HTTP + HTTPS).
+const PROXY_TARGETS: [PortTarget; 2] = [PortTarget::Proxy, PortTarget::ProxyHttps];
+
+/// Wie [`load_ports`], bricht aber vor einem Start ab, wenn eines der
+/// `targets` seinen Port mit einem anderen Taurigon-Ziel teilt (z. B. alter
+/// Override auf 8443 nach dem Update, siehe
+/// [`EffectivePorts::ensure_no_conflict`]).
+fn load_ports_for_start(
+    state: &AppState,
+    targets: &[PortTarget],
+) -> Result<EffectivePorts, String> {
+    let ports = load_ports(state)?;
+    ports.ensure_no_conflict(targets)?;
+    Ok(ports)
 }
 
 /// Speichert einen Port-Override (kurzer, synchroner DB-Zugriff).
@@ -151,7 +169,8 @@ pub async fn cmd_start_service(
     let _ops = state.lock_ops().await;
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
-    let manager = ServiceManager::new(engine.as_ref(), load_ports(&state)?);
+    let ports = load_ports_for_start(&state, &[PortTarget::Service(kind)])?;
+    let manager = ServiceManager::new(engine.as_ref(), ports);
     manager.start(kind).await.map_err(|e| e.to_string())
 }
 
@@ -181,7 +200,8 @@ pub async fn cmd_restart_service(
     let _ops = state.lock_ops().await;
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
-    let manager = ServiceManager::new(engine.as_ref(), load_ports(&state)?);
+    let ports = load_ports_for_start(&state, &[PortTarget::Service(kind)])?;
+    let manager = ServiceManager::new(engine.as_ref(), ports);
     manager.restart(kind).await.map_err(|e| e.to_string())
 }
 
@@ -260,20 +280,45 @@ pub fn cmd_list_projects(state: State<'_, AppState>) -> Result<Vec<Project>, Str
 
 /// Legt ein neues Projekt an.
 ///
+/// Sind mkcert und die lokale CA vorhanden, wird automatisch ein
+/// Zertifikat erzeugt (best effort: ein Fehler wird nur geloggt, das Projekt
+/// entsteht trotzdem). Die vHosts schreibt danach `cmd_reload_web`.
+///
+/// Läuft unter der Lebenszyklus-Sperre (Zertifikats-Dateien werden auch von
+/// HTTPS an/aus und Projekt-Löschen verändert). Die Sperre ist nicht
+/// reentrant – hier wird kein anderer gesperrter Command aufgerufen.
+///
 /// # Arguments
 /// * `name`         - Projektname (wird normalisiert/validiert).
 /// * `project_type` - "php" oder "static".
 /// * `php_version`  - z. B. "8.3" (nur bei PHP).
 #[tauri::command]
-pub fn cmd_create_project(
+pub async fn cmd_create_project(
     state: State<'_, AppState>,
     name: String,
     project_type: String,
     php_version: Option<String>,
 ) -> Result<Project, String> {
-    let conn = state.db();
-    let manager = ProjectManager::new(&conn);
-    manager.create(&name, &project_type, php_version)
+    let _ops = state.lock_ops().await;
+    let mut project = {
+        let conn = state.db();
+        ProjectManager::new(&conn).create(&name, &project_type, php_version)?
+    };
+
+    match crate::ssl::ensure_ready().await {
+        Ok(bin) => {
+            let dir = crate::ssl::default_certs_dir();
+            match crate::ssl::create_cert(&bin, &dir, &project.name).await {
+                Ok(()) => project.https = crate::ssl::has_cert(&dir, &project.name),
+                Err(e) => log::warn!(
+                    "Zertifikat für '{}' konnte nicht erzeugt werden: {e}",
+                    project.name
+                ),
+            }
+        }
+        Err(e) => log::info!("Kein Zertifikat für '{}': {e}", project.name),
+    }
+    Ok(project)
 }
 
 /// Löscht ein Projekt (optional inkl. Dateien) und räumt den vHost auf.
@@ -296,8 +341,11 @@ pub async fn cmd_delete_project(
         name
     };
 
-    // vHost entfernen + Reload (falls Web läuft).
+    // vHost + Zertifikat entfernen, Reload (falls Web läuft).
     if let Some(name) = name {
+        if let Err(e) = crate::ssl::remove_cert(&crate::ssl::default_certs_dir(), &name) {
+            log::warn!("Zertifikat von '{name}' konnte nicht entfernt werden: {e}");
+        }
         let remaining = {
             let conn = state.db();
             ProjectManager::new(&conn).list()?
@@ -334,20 +382,141 @@ pub async fn cmd_update_project_php(
         manager.set_php_version(id, &php_version)?;
         manager.list()?
     };
+    let proxy_ports = load_ports_for_start(&state, &PROXY_TARGETS)
+        .map_err(|e| format!("Die Version wurde gespeichert, die Web-Konfiguration konnte aber nicht neu geladen werden: {e}"))?
+        .proxy_ports();
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
     WebManager::new(engine.as_ref())
-        .reload(&projects)
+        .reload(&projects, proxy_ports)
         .await
         .map_err(|e| format!("Die Version wurde gespeichert, die Web-Konfiguration konnte aber nicht neu geladen werden: {e}"))
 }
 
-/// Öffnet das Verzeichnis eines Projekts im Dateimanager (via `xdg-open`).
+/// Aktiviert HTTPS für ein Projekt: erzeugt das mkcert-Zertifikat, schreibt
+/// die vHosts neu und lädt den Proxy neu, falls er läuft (ein alter Proxy
+/// ohne HTTPS-Mapping wird dabei neu erzeugt).
+///
+/// # Arguments
+/// * `name` - Projektname (validiert).
+///
+/// # Returns
+/// Das aktualisierte Projekt (`https = true`).
+///
+/// # Errors
+/// Verständliche deutsche Meldung, z. B. wenn mkcert fehlt oder die lokale
+/// CA nicht installiert ist.
+#[tauri::command]
+pub async fn cmd_project_enable_https(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Project, String> {
+    find_project(&state, &name)?;
+    let bin = crate::ssl::ensure_ready().await?;
+
+    // Zertifikat + vHosts + Proxy → Lebenszyklus-Sperre.
+    let _ops = state.lock_ops().await;
+    crate::ssl::create_cert(&bin, &crate::ssl::default_certs_dir(), &name).await?;
+    apply_https_change(&state, "Das Zertifikat wurde erstellt").await?;
+    find_project(&state, &name)
+}
+
+/// Deaktiviert HTTPS für ein Projekt: löscht Zertifikat und Schlüssel,
+/// schreibt die vHosts neu und lädt den Proxy neu, falls er läuft.
+///
+/// # Arguments
+/// * `name` - Projektname (validiert).
+///
+/// # Returns
+/// Das aktualisierte Projekt (`https = false`).
+#[tauri::command]
+pub async fn cmd_project_disable_https(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Project, String> {
+    find_project(&state, &name)?;
+    let _ops = state.lock_ops().await;
+    // Erst löschen, dann vHosts schreiben: sie prüfen, ob die Dateien da sind.
+    crate::ssl::remove_cert(&crate::ssl::default_certs_dir(), &name)?;
+    apply_https_change(&state, "Das Zertifikat wurde entfernt").await?;
+    find_project(&state, &name)
+}
+
+/// Sucht ein Projekt per Name (kurzer, synchroner DB-Zugriff).
+fn find_project(state: &AppState, name: &str) -> Result<Project, String> {
+    let conn = state.db();
+    ProjectManager::new(&conn).find_by_name(name)
+}
+
+/// Übernimmt eine Zertifikatsänderung in den Web-Stack (vHosts schreiben,
+/// Proxy neu laden, falls er läuft). Ohne Container-Engine kann kein Proxy
+/// laufen – dann gibt es nichts neu zu laden (die vHosts entstehen beim
+/// nächsten Start). Der Aufrufer hält die Lebenszyklus-Sperre.
+///
+/// # Arguments
+/// * `done` - Was bereits erledigt ist (Anfang der Fehlermeldung).
+async fn apply_https_change(state: &AppState, done: &str) -> Result<(), String> {
+    let projects = {
+        let conn = state.db();
+        ProjectManager::new(&conn).list()?
+    };
+    let proxy_ports = load_ports_for_start(state, &PROXY_TARGETS)
+        .map_err(|e| {
+            format!("{done}, die Web-Konfiguration konnte aber nicht neu geladen werden: {e}")
+        })?
+        .proxy_ports();
+    let info = state.system_info().await;
+    let engine = match create_engine(&info) {
+        Ok(engine) => engine,
+        Err(e) => {
+            log::info!("Keine Container-Engine, Proxy wird nicht neu geladen: {e}");
+            return Ok(());
+        }
+    };
+    WebManager::new(engine.as_ref())
+        .apply_https_change(&projects, proxy_ports)
+        .await
+        .map_err(|e| {
+            format!("{done}, die Web-Konfiguration konnte aber nicht neu geladen werden: {e}")
+        })
+}
+
+/// Liefert den Status von mkcert und der lokalen CA.
+#[tauri::command]
+///
+/// Unter WSL wird zusätzlich geprüft, ob die CA im Windows-Trust-Store steht
+/// (`certutil.exe`, zwischengespeichert). `refresh = true` erzwingt eine
+/// neue Prüfung (z. B. nach manuellem Eintragen der CA);
+/// ohne Argument wird der Zwischenspeicher genutzt.
+pub async fn cmd_ssl_status(refresh: Option<bool>) -> SslStatusDto {
+    crate::ssl::status(refresh.unwrap_or(false)).await
+}
+
+/// Trägt die mkcert-CA unter WSL in den Windows-Trust-Store des aktuellen
+/// Windows-Benutzers ein (`certutil.exe -user -addstore Root <Pfad>`, direkt
+/// ohne Shell). Windows zeigt dazu einen Bestätigungsdialog; gewartet wird
+/// bis zu 120 s.
+///
+/// # Returns
+/// Den neu geprüften SSL-Status.
+///
+/// # Errors
+/// Verständliche deutsche Meldung, z. B. wenn der Dialog abgebrochen wurde
+/// oder die CA nicht vertrauenswürdig ist (siehe
+/// `windows_ca_blocked_reason`).
+#[tauri::command]
+pub async fn cmd_install_windows_ca() -> Result<SslStatusDto, String> {
+    crate::ssl::install_windows_ca().await
+}
+
+/// Öffnet das Verzeichnis eines Projekts im Dateimanager (via `xdg-open`,
+/// siehe [`crate::system::open`]; unter WSL öffnen die xdg-utils den
+/// Windows-Explorer).
 ///
 /// Der Pfad kommt aus der Projektdatenbank, nicht vom Frontend – so lässt
 /// sich darüber kein beliebiger Pfad öffnen.
 #[tauri::command]
-pub fn cmd_open_project_folder(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+pub async fn cmd_open_project_folder(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     let path = {
         let conn = state.db();
         ProjectManager::new(&conn)
@@ -360,11 +529,7 @@ pub fn cmd_open_project_folder(state: State<'_, AppState>, id: i64) -> Result<()
     if !std::path::Path::new(&path).is_dir() {
         return Err(format!("Das Projektverzeichnis existiert nicht: {path}"));
     }
-    std::process::Command::new("xdg-open")
-        .arg(&path)
-        .spawn()
-        .map_err(|e| format!("Ordner konnte nicht geöffnet werden: {e}"))?;
-    Ok(())
+    open::open(OpenTarget::Folder(path.into())).await
 }
 
 // ============================================================================
@@ -427,9 +592,9 @@ pub async fn cmd_start_web(state: State<'_, AppState>) -> Result<(), String> {
 
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
-    let proxy_port = load_ports(&state)?.proxy();
+    let proxy_ports = load_ports_for_start(&state, &PROXY_TARGETS)?.proxy_ports();
     let web = WebManager::new(engine.as_ref());
-    web.start(&projects, proxy_port)
+    web.start(&projects, proxy_ports)
         .await
         .map_err(|e| e.to_string())
 }
@@ -462,25 +627,27 @@ pub async fn cmd_reload_web(state: State<'_, AppState>) -> Result<(), String> {
         let conn = state.db();
         ProjectManager::new(&conn).list()?
     };
+    let proxy_ports = load_ports_for_start(&state, &PROXY_TARGETS)?.proxy_ports();
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
     let web = WebManager::new(engine.as_ref());
-    web.reload(&projects).await.map_err(|e| e.to_string())
+    web.reload(&projects, proxy_ports)
+        .await
+        .map_err(|e| e.to_string())
 }
 
-/// Öffnet eine URL im Standardbrowser (via `xdg-open`).
+/// Öffnet eine URL im Standardbrowser (via `xdg-open`, siehe
+/// [`crate::system::open`]; unter WSL öffnen die xdg-utils den
+/// Windows-Standardbrowser).
+///
+/// Nur Web-URLs ([`open::validate_url`]): verhindert, dass lokale Dateien
+/// oder andere Schemata (file:, Desktop-Dateien …) geöffnet werden oder
+/// `-…` als Option gelesen wird. Scheitert das Öffnen, kommt eine
+/// verständliche Meldung (statt still nichts zu tun).
 #[tauri::command]
-pub fn cmd_open_url(url: String) -> Result<(), String> {
-    // Nur Web-URLs: verhindert, dass xdg-open lokale Dateien oder andere
-    // Schemata (file:, Desktop-Dateien …) öffnet oder `-…` als Option liest.
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err("Nur http(s)-URLs können geöffnet werden.".into());
-    }
-    std::process::Command::new("xdg-open")
-        .arg(&url)
-        .spawn()
-        .map_err(|e| format!("Browser konnte nicht geöffnet werden: {e}"))?;
-    Ok(())
+pub async fn cmd_open_url(url: String) -> Result<(), String> {
+    open::validate_url(&url)?;
+    open::open(OpenTarget::Url(url)).await
 }
 
 /// Liefert den effektiven Proxy-HTTP-Port (für die URL-Konstruktion im
@@ -490,7 +657,14 @@ pub fn cmd_proxy_port(state: State<'_, AppState>) -> Result<u16, String> {
     Ok(load_ports(&state)?.proxy())
 }
 
-/// Ändert den Host-Port des Nginx-Proxys.
+/// Liefert den effektiven HTTPS-Port des Proxys (für `https://`-URLs im
+/// Frontend).
+#[tauri::command]
+pub fn cmd_proxy_https_port(state: State<'_, AppState>) -> Result<u16, String> {
+    Ok(load_ports(&state)?.proxy_https())
+}
+
+/// Ändert den Host-Port des Nginx-Proxys (HTTP).
 ///
 /// Ablauf: Port prüfen → Proxy-Container entfernen → Port speichern → lief
 /// der Proxy vorher, Web-Umgebung mit neuem Port erneut starten (siehe
@@ -504,10 +678,25 @@ pub fn cmd_proxy_port(state: State<'_, AppState>) -> Result<u16, String> {
 /// * `port` - Gewünschter Port (1024–65535).
 #[tauri::command]
 pub async fn cmd_set_proxy_port(state: State<'_, AppState>, port: i64) -> Result<(), String> {
-    let target = PortTarget::Proxy;
+    set_proxy_port(&state, PortTarget::Proxy, port).await
+}
+
+/// Ändert den HTTPS-Host-Port des Nginx-Proxys (Schlüssel `proxy_https`),
+/// Ablauf wie [`cmd_set_proxy_port`].
+///
+/// # Arguments
+/// * `port` - Gewünschter Port (1024–65535).
+#[tauri::command]
+pub async fn cmd_set_proxy_https_port(state: State<'_, AppState>, port: i64) -> Result<(), String> {
+    set_proxy_port(&state, PortTarget::ProxyHttps, port).await
+}
+
+/// Gemeinsamer Ablauf für [`cmd_set_proxy_port`] und
+/// [`cmd_set_proxy_https_port`].
+async fn set_proxy_port(state: &AppState, target: PortTarget, port: i64) -> Result<(), String> {
     let _ops = state.lock_ops().await;
 
-    let current = load_ports(&state)?;
+    let current = load_ports(state)?;
     let port = ports::validate_port(target, port, &current, ports::is_port_free)?;
     if port == current.get(target) {
         return Ok(());
@@ -521,10 +710,10 @@ pub async fn cmd_set_proxy_port(state: State<'_, AppState>, port: i64) -> Result
 
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
+    let old = current.proxy_ports();
+    let new = current.with(target, port).proxy_ports();
     WebManager::new(engine.as_ref())
-        .change_proxy_port(&projects, current.get(target), port, |p| {
-            save_port(&state, target, p)
-        })
+        .change_proxy_port(&projects, old, new, |_| save_port(state, target, port))
         .await
 }
 
@@ -533,7 +722,7 @@ pub async fn cmd_set_proxy_port(state: State<'_, AppState>, port: i64) -> Result
 pub async fn cmd_list_web_components(
     state: State<'_, AppState>,
 ) -> Result<Vec<WebComponentInfo>, String> {
-    let proxy_port = load_ports(&state)?.proxy();
+    let proxy_ports = load_ports(&state)?.proxy_ports();
     let projects = {
         let conn = state.db();
         ProjectManager::new(&conn).list()?
@@ -541,7 +730,7 @@ pub async fn cmd_list_web_components(
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
     let web = WebManager::new(engine.as_ref());
-    web.components(proxy_port, &projects)
+    web.components(proxy_ports, &projects)
         .await
         .map_err(|e| e.to_string())
 }
@@ -563,11 +752,11 @@ pub async fn cmd_start_web_component(state: State<'_, AppState>, id: String) -> 
         let conn = state.db();
         ProjectManager::new(&conn).list()?
     };
-    let proxy_port = load_ports(&state)?.proxy();
+    let proxy_ports = load_ports_for_start(&state, &PROXY_TARGETS)?.proxy_ports();
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
     WebManager::new(engine.as_ref())
-        .start_component(component, &projects, proxy_port)
+        .start_component(component, &projects, proxy_ports)
         .await
         .map_err(|e| e.to_string())
 }
@@ -581,10 +770,12 @@ pub async fn cmd_stop_web_component(state: State<'_, AppState>, id: String) -> R
         let conn = state.db();
         ProjectManager::new(&conn).list()?
     };
+    // Stoppen nicht an Port-Kollisionen scheitern lassen (ungeprüft laden).
+    let proxy_ports = load_ports(&state)?.proxy_ports();
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
     WebManager::new(engine.as_ref())
-        .stop_component(component, &projects)
+        .stop_component(component, &projects, proxy_ports)
         .await
         .map_err(|e| e.to_string())
 }
@@ -602,11 +793,11 @@ pub async fn cmd_restart_web_component(
         let conn = state.db();
         ProjectManager::new(&conn).list()?
     };
-    let proxy_port = load_ports(&state)?.proxy();
+    let proxy_ports = load_ports_for_start(&state, &PROXY_TARGETS)?.proxy_ports();
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
     WebManager::new(engine.as_ref())
-        .restart_component(component, &projects, proxy_port)
+        .restart_component(component, &projects, proxy_ports)
         .await
         .map_err(|e| e.to_string())
 }
@@ -669,7 +860,8 @@ pub async fn cmd_remove_web_component(
             let conn = state.db();
             ProjectManager::new(&conn).list()?
         };
-        let _ = web.sync_vhosts(&projects).await;
+        let proxy_ports = load_ports(&state)?.proxy_ports();
+        let _ = web.sync_vhosts(&projects, proxy_ports).await;
     }
     Ok(())
 }

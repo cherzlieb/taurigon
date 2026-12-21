@@ -22,4 +22,8 @@ pub struct Project {
     pub path: String,
     /// Erstellungszeitpunkt (SQLite-datetime-String).
     pub created_at: String,
+    /// HTTPS aktiv: mkcert-Zertifikat + Schlüssel für das Projekt liegen
+    /// vor (nicht in der DB gespeichert, sondern aus den Dateien abgeleitet).
+    #[serde(default)]
+    pub https: bool,
 }

@@ -113,6 +113,10 @@ import {
   resolveWindowSize,
   parseUiScale,
   UI_SCALE,
+  UI_SCALE_PRESETS,
+  CUSTOM_SCALE,
+  uiScalePreset,
+  parseUiScaleInput,
 } from "./preferences.js";
 
 test("Fenstergrößen-Vorgaben haben eindeutige IDs und gültige Maße", () => {
@@ -143,12 +147,77 @@ test("resolveWindowSize nutzt bei Vorgaben deren Maße, bei custom die Eingabe",
   });
 });
 
-test("Skalierung: 50–250 % in 25er-Schritten", () => {
+test("Skalierung: ganze Prozent zwischen 100 und 250", () => {
+  assert.equal(UI_SCALE.min, 100);
+  assert.equal(UI_SCALE.max, 250);
+  assert.equal("step" in UI_SCALE, false);
   assert.equal(parseUiScale("150"), 150);
-  assert.equal(parseUiScale(110), 100);
-  assert.equal(parseUiScale(113), 125);
+  assert.equal(parseUiScale(137), 137);
+  assert.equal(parseUiScale(137.6), 138);
+  assert.equal(parseUiScale(137.4), 137);
   assert.equal(parseUiScale(10), UI_SCALE.min);
   assert.equal(parseUiScale(900), UI_SCALE.max);
   assert.equal(parseUiScale("x"), 100);
   assert.equal(parseUiScale(null), 100);
+});
+
+test("Skalierung: Schnellwahl-Werte sind gültig", () => {
+  assert.deepEqual(
+    UI_SCALE_PRESETS.map((p) => p.value),
+    [100, 125, 150],
+  );
+  for (const p of UI_SCALE_PRESETS) {
+    assert.equal(parseUiScale(p.value), p.value);
+    assert.equal(parseUiScale(String(p.value)), p.value);
+  }
+});
+
+test("Skalierung: Wert → Schnellwahl", () => {
+  assert.equal(uiScalePreset(100), "small");
+  assert.equal(uiScalePreset(125), "medium");
+  assert.equal(uiScalePreset(150), "large");
+  assert.equal(uiScalePreset(175), CUSTOM_SCALE);
+  assert.equal(uiScalePreset(250), CUSTOM_SCALE);
+  assert.equal(uiScalePreset(parseUiScale("75")), "small");
+});
+
+test("Skalierung: gespeicherte Werte älterer Versionen", () => {
+  // Früher erlaubt, jetzt unter dem Minimum → 100.
+  assert.equal(parseUiScale("50"), 100);
+  assert.equal(parseUiScale("75"), 100);
+  for (let v = UI_SCALE.min; v <= UI_SCALE.max; v += 25) {
+    assert.equal(parseUiScale(String(v)), v);
+  }
+});
+
+test("Skalierung: Randwerte", () => {
+  assert.equal(parseUiScale(99), 100);
+  assert.equal(parseUiScale(99.6), 100);
+  assert.equal(parseUiScale(100), 100);
+  assert.equal(parseUiScale(0), 100);
+  assert.equal(parseUiScale(-50), 100);
+  assert.equal(parseUiScale(250), 250);
+  assert.equal(parseUiScale(250.4), 250);
+  assert.equal(parseUiScale(251), 250);
+  assert.equal(parseUiScale(""), 100);
+  assert.equal(parseUiScale(undefined), 100);
+});
+
+test("Skalierung: Eingabe „Eigene“ – gültige Werte", () => {
+  assert.deepEqual(parseUiScaleInput("137"), { ok: true, value: 137 });
+  assert.deepEqual(parseUiScaleInput(" 100 "), { ok: true, value: 100 });
+  assert.deepEqual(parseUiScaleInput(250), { ok: true, value: 250 });
+});
+
+test("Skalierung: Eingabe „Eigene“ – ungültige Werte werden gemeldet, nicht geklemmt", () => {
+  for (const raw of ["", null, undefined, "abc", "137.6", "-120", "1e2"]) {
+    const r = parseUiScaleInput(raw);
+    assert.equal(r.ok, false, String(raw));
+    if (!r.ok) assert.match(r.error, /ganze Zahl/);
+  }
+  for (const raw of [99, "251", 0, 1000]) {
+    const r = parseUiScaleInput(raw);
+    assert.equal(r.ok, false, String(raw));
+    if (!r.ok) assert.match(r.error, /zwischen 100 und 250/);
+  }
 });

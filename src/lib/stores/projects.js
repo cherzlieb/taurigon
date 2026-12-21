@@ -5,6 +5,7 @@ import { writable, get } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
 import { confirmDialog } from "#lib/stores/dialog";
 import { toast, errorText } from "#lib/stores/toast";
+import { projectUrl } from "#lib/stores/ssl";
 
 /**
  * @typedef {object} Project
@@ -15,6 +16,7 @@ import { toast, errorText } from "#lib/stores/toast";
  * @property {string | null} php_version
  * @property {string} path
  * @property {string} created_at
+ * @property {boolean} [https] Ist HTTPS (mkcert-Zertifikat) aktiv?
  */
 
 /** @type {import("svelte/store").Writable<Project[]>} */
@@ -265,6 +267,27 @@ export const webBusy = writable(false);
  */
 export const proxyPort = writable(null);
 
+/**
+ * Effektiver HTTPS-Port des Nginx-Proxys (`null`, solange unbekannt).
+ * @type {import("svelte/store").Writable<number | null>}
+ */
+export const proxyHttpsPort = writable(null);
+
+/**
+ * Fragt den effektiven HTTPS-Port des Proxys ab.
+ * @returns {Promise<number | null>}
+ */
+export async function loadProxyHttpsPort() {
+  try {
+    const port = /** @type {number} */ (await invoke("cmd_proxy_https_port"));
+    proxyHttpsPort.set(port);
+    return port;
+  } catch (e) {
+    console.error("HTTPS-Port laden fehlgeschlagen:", e);
+    return null;
+  }
+}
+
 /** Fragt den effektiven Proxy-Port ab. */
 export async function loadProxyPort() {
   try {
@@ -312,16 +335,24 @@ export async function stopWeb() {
 /**
  * Öffnet ein Projekt im Browser (startet Web bei Bedarf).
  * @param {string} domain
+ * @param {boolean} [https] Über HTTPS öffnen (Projekt hat HTTPS aktiv).
  */
-export async function openProject(domain) {
+export async function openProject(domain, https = false) {
   try {
     // Sicherstellen, dass der Web-Stack läuft.
     if (!get(webRunning)) {
       await startWeb();
     }
-    const port = /** @type {number} */ (await invoke("cmd_proxy_port"));
-    proxyPort.set(port);
-    await invoke("cmd_open_url", { url: `http://${domain}:${port}` });
+    /** @type {number} */
+    let port;
+    if (https) {
+      port = /** @type {number} */ (await invoke("cmd_proxy_https_port"));
+      proxyHttpsPort.set(port);
+    } else {
+      port = /** @type {number} */ (await invoke("cmd_proxy_port"));
+      proxyPort.set(port);
+    }
+    await invoke("cmd_open_url", { url: projectUrl(domain, { https, port }) });
   } catch (e) {
     toast.error(errorText("Projekt konnte nicht geöffnet werden", e));
   }

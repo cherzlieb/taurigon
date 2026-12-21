@@ -129,6 +129,7 @@
           <Terminal
             sessionId={session.id}
             cwd={session.cwd}
+            command={session.command ?? ""}
             shell={$terminalShell}
             fontSize={$terminalFontSize}
             {mode}

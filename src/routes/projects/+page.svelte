@@ -15,6 +15,8 @@
     Search,
     Pencil,
     RotateCw,
+    Lock,
+    LockOpen,
   } from "@lucide/svelte";
   import {
     projects,
@@ -33,13 +35,26 @@
     webRunning,
     webBusy,
     proxyPort,
+    proxyHttpsPort,
     loadWebStatus,
     loadProxyPort,
+    loadProxyHttpsPort,
     startWeb,
     stopWeb,
     openProject,
   } from "#lib/stores/projects";
   import { webStackLocked } from "#lib/stores/services";
+  import {
+    sslStatus,
+    ensureSslStatus,
+    sslState,
+    httpsBlockedReason,
+    httpsBusy,
+    setProjectHttps,
+    projectUrl,
+    replaceProject,
+    DEFAULT_HTTPS_PORT,
+  } from "#lib/stores/ssl";
   import {
     editorCommand,
     defaultProjectType,
@@ -194,6 +209,43 @@
     }
   }
 
+  // ---- HTTPS pro Projekt -----------------------------------------------------
+
+  $: ssl = sslState($sslStatus);
+  /** Hinweis, warum HTTPS gerade nicht aktiviert werden kann (nach Klick). */
+  /** @type {string | null} */
+  let httpsHint = null;
+
+  /** @param {import("#lib/stores/projects").Project} project */
+  async function toggleHttps(project) {
+    const enable = !project.https;
+    if (enable) {
+      const reason = httpsBlockedReason(ssl);
+      if (reason) {
+        httpsHint = reason;
+        return;
+      }
+    }
+    httpsHint = null;
+    const updated = await setProjectHttps(project.name, enable);
+    if (updated) {
+      projects.update((list) => replaceProject(list, updated));
+      if (updated.https) loadProxyHttpsPort();
+    }
+  }
+
+  /**
+   * URL eines Projekts für Anzeige/Kopieren.
+   * @param {import("#lib/stores/projects").Project} project
+   * @param {number | null} httpPort
+   * @param {number | null} httpsPort
+   */
+  function urlOf(project, httpPort, httpsPort) {
+    return project.https
+      ? projectUrl(project.domain, { https: true, port: httpsPort ?? DEFAULT_HTTPS_PORT })
+      : projectUrl(project.domain, { port: httpPort });
+  }
+
   // Options für die Dropdowns (Label/Value-Paare).
   const typeOptions = [
     { value: "php", label: "PHP" },
@@ -203,7 +255,12 @@
 
   onMount(async () => {
     await Promise.all([ensureProjects(), loadPhpVersions()]);
-    await Promise.all([loadWebStatus(), loadProxyPort()]);
+    await Promise.all([
+      loadWebStatus(),
+      loadProxyPort(),
+      loadProxyHttpsPort(),
+      ensureSslStatus(),
+    ]);
   });
 </script>
 
@@ -408,6 +465,33 @@
     </div>
   {/if}
 
+  <!-- Hinweis: HTTPS nicht verfügbar (erscheint nach Klick auf das Schloss) -->
+  {#if httpsHint}
+    <div
+      class="mb-3 flex items-start justify-between gap-3 rounded-lg border
+             border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900
+             dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200"
+      role="status"
+    >
+      <p class="flex items-start gap-2">
+        <TriangleAlert size={15} class="mt-0.5 shrink-0" aria-hidden="true" />
+        <span>
+          {httpsHint}
+          <a href="/settings#https" class="font-medium underline">
+            Zu den Einstellungen
+          </a>
+        </span>
+      </p>
+      <button
+        class="shrink-0 rounded-sm p-0.5 opacity-70 transition hover:opacity-100"
+        on:click={() => (httpsHint = null)}
+        aria-label="Hinweis schließen"
+      >
+        <X size={14} />
+      </button>
+    </div>
+  {/if}
+
   <!-- Projektliste -->
   {#if $projectsLoading && $projects.length === 0}
     <p class="text-gray-500">Projekte werden geladen …</p>
@@ -496,13 +580,21 @@
                   <Globe size={12} />
                   {project.domain}
                   <CopyButton
-                    value="http://{project.domain}{$proxyPort
-                      ? `:${$proxyPort}`
-                      : ''}"
+                    value={urlOf(project, $proxyPort, $proxyHttpsPort)}
                     label="URL"
                     size={12}
                   />
                 </span>
+
+                {#if project.https}
+                  <span
+                    class="flex items-center gap-1 rounded-sm bg-status-running/10
+                           px-1.5 py-0.5 text-status-running"
+                    title="HTTPS aktiv (Port {$proxyHttpsPort ?? DEFAULT_HTTPS_PORT})"
+                  >
+                    <Lock size={11} aria-hidden="true" /> HTTPS
+                  </span>
+                {/if}
 
                 {#if project.project_type === "php"}
                   {#if editingPhpId === project.id}
@@ -571,10 +663,32 @@
               class="flex items-center gap-1.5 rounded-lg bg-accent-600 px-3 py-2
                      text-sm font-medium text-white transition
                      hover:bg-accent-500"
-              on:click={() => openProject(project.domain)}
-              title="Im Browser öffnen"
+              on:click={() => openProject(project.domain, !!project.https)}
+              title={project.https ? "Im Browser öffnen (HTTPS)" : "Im Browser öffnen"}
             >
               <ExternalLink size={15} /> Öffnen
+            </button>
+            <button
+              class="flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm
+                     font-medium transition disabled:opacity-50
+                     {project.https
+                ? 'bg-status-running/10 text-status-running hover:bg-status-running/20'
+                : 'bg-gray-200 hover:bg-gray-300 dark:bg-gray-800 dark:hover:bg-gray-700'}"
+              on:click={() => toggleHttps(project)}
+              disabled={$httpsBusy[project.name]}
+              aria-pressed={!!project.https}
+              title={project.https
+                ? "HTTPS deaktivieren"
+                : (httpsBlockedReason(ssl) ?? "HTTPS aktivieren (mkcert-Zertifikat)")}
+              aria-label="HTTPS für {project.name}"
+            >
+              {#if $httpsBusy[project.name]}
+                <RotateCw size={15} class="animate-spin" />
+              {:else if project.https}
+                <Lock size={15} />
+              {:else}
+                <LockOpen size={15} />
+              {/if}
             </button>
             <button
               class="flex items-center gap-1.5 rounded-lg bg-gray-200 px-3 py-2

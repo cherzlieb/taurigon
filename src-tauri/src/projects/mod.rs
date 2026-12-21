@@ -38,6 +38,8 @@ pub struct ProjectManager<'a> {
     conn: &'a Connection,
     /// Basisverzeichnis für Projektdateien.
     projects_root: PathBuf,
+    /// Verzeichnis der mkcert-Zertifikate (für [`Project::https`]).
+    certs_dir: PathBuf,
 }
 
 impl<'a> ProjectManager<'a> {
@@ -46,6 +48,7 @@ impl<'a> ProjectManager<'a> {
         Self {
             conn,
             projects_root: default_projects_root(),
+            certs_dir: crate::ssl::default_certs_dir(),
         }
     }
 
@@ -69,15 +72,30 @@ impl<'a> ProjectManager<'a> {
                     php_version: r.get(4)?,
                     path: r.get(5)?,
                     created_at: r.get(6)?,
+                    https: false,
                 })
             })
             .map_err(|e| e.to_string())?;
 
         let mut out = Vec::new();
         for row in rows {
-            out.push(row.map_err(|e| e.to_string())?);
+            let mut project = row.map_err(|e| e.to_string())?;
+            project.https = crate::ssl::has_cert(&self.certs_dir, &project.name);
+            out.push(project);
         }
         Ok(out)
+    }
+
+    /// Sucht ein Projekt über seinen Namen.
+    ///
+    /// # Errors
+    /// Ungültiger Name, Projekt nicht gefunden oder DB-Fehler.
+    pub fn find_by_name(&self, name: &str) -> Result<Project, String> {
+        validate_name(name)?;
+        self.list()?
+            .into_iter()
+            .find(|p| p.name == name)
+            .ok_or_else(|| format!("Das Projekt „{name}“ wurde nicht gefunden."))
     }
 
     /// Legt ein neues Projekt an: Verzeichnis + Start-Dateien + DB-Eintrag.
@@ -139,6 +157,7 @@ impl<'a> ProjectManager<'a> {
             php_version,
             path: path_str,
             created_at: String::new(),
+            https: false,
         })
     }
 
@@ -334,6 +353,33 @@ mod tests {
         // Nichts wurde verändert.
         assert_eq!(php_version_of(&conn, 1).as_deref(), Some("8.3"));
         assert_eq!(php_version_of(&conn, 2), None);
+    }
+
+    #[test]
+    fn find_by_name_and_https_flag_from_cert_files() {
+        let conn = db_with_projects();
+        let certs = std::env::temp_dir().join(format!(
+            "taurigon-projects-test-{}-certs",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&certs);
+        std::fs::create_dir_all(&certs).unwrap();
+        let m = ProjectManager {
+            conn: &conn,
+            projects_root: PathBuf::from("/tmp"),
+            certs_dir: certs.clone(),
+        };
+        assert!(!m.find_by_name("shop").unwrap().https);
+        std::fs::write(certs.join("shop.crt.pem"), "c").unwrap();
+        std::fs::write(certs.join("shop.key.pem"), "k").unwrap();
+        assert!(m.find_by_name("shop").unwrap().https);
+        assert!(!m.find_by_name("site").unwrap().https);
+        assert!(m.find_by_name("nope").is_err());
+        assert!(m.find_by_name("../shop").is_err());
+
+        let json = serde_json::to_value(m.find_by_name("shop").unwrap()).unwrap();
+        assert_eq!(json["https"], true);
+        let _ = std::fs::remove_dir_all(&certs);
     }
 
     // ---- validate_name -------------------------------------------------------

@@ -23,6 +23,8 @@
    * Stift-Button und – bei offenem Editor – das Speichern.
    */
   export let disabled = false;
+  /** Beschriftung vor dem Port (z. B. „HTTPS-Port“). */
+  export let caption = "Port";
   /**
    * Speichert den neuen Port; liefert `null` bei Erfolg, sonst die
    * Fehlermeldung (wird unter dem Feld angezeigt).
@@ -126,7 +128,7 @@
   <div class="mt-1 flex flex-col gap-1">
     <div class="flex items-center gap-1.5">
       <label for={id} class="text-xs text-gray-500">
-        Port<span class="sr-only"> für {label}</span>
+        {caption}<span class="sr-only"> für {label}</span>
       </label>
       <input
         {id}
@@ -154,7 +156,7 @@
                hover:bg-status-running/20 disabled:opacity-50"
         on:click={save}
         disabled={saveLocked}
-        aria-label="Port speichern"
+        aria-label="{caption} speichern"
         title="Speichern (Enter)"
       >
         {#if saving}
@@ -196,7 +198,7 @@
   </div>
 {:else}
   <p class="flex items-center gap-1 text-xs text-gray-500">
-    Port {port}
+    {caption} {port}
     <button
       type="button"
       bind:this={editButton}
@@ -205,8 +207,8 @@
              dark:hover:bg-gray-800 dark:hover:text-gray-300"
       on:click={startEdit}
       {disabled}
-      aria-label="Port von {label} ändern"
-      title="Port ändern – {HINT}"
+      aria-label="{caption} von {label} ändern"
+      title="{caption} ändern – {HINT}"
     >
       <Pencil size={12} />
     </button>

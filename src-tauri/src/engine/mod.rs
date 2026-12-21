@@ -124,6 +124,8 @@ pub struct VolumeMount {
     /// Ob das Volume von mehreren Containern geteilt wird.
     /// `true`  → `:z` (shared), `false` → `:Z` (private).
     pub shared: bool,
+    /// Nur lesend einhängen (`:ro`).
+    pub read_only: bool,
 }
 
 /// Neustart-Verhalten eines Containers.
@@ -210,6 +212,7 @@ impl ContainerSpec {
             target: target.into(),
             selinux_relabel,
             shared: false,
+            read_only: false,
         });
         self
     }
@@ -228,6 +231,26 @@ impl ContainerSpec {
             target: target.into(),
             selinux_relabel: true,
             shared: true,
+            read_only: false,
+        });
+        self
+    }
+
+    /// Fügt ein privates, nur lesbares Volume-Mount hinzu (Builder-Stil).
+    ///
+    /// Wird mit `:ro` eingehängt; bei aktivem SELinux zusätzlich `:Z` (wie
+    /// [`Self::with_volume`] mit Relabel), also `:ro,Z`.
+    pub fn with_readonly_volume(
+        mut self,
+        source: impl Into<String>,
+        target: impl Into<String>,
+    ) -> Self {
+        self.volumes.push(VolumeMount {
+            source: source.into(),
+            target: target.into(),
+            selinux_relabel: true,
+            shared: false,
+            read_only: true,
         });
         self
     }
@@ -315,6 +338,18 @@ pub trait ContainerEngine: Send + Sync {
     /// Engine-Fehler, wenn der Container nicht inspiziert werden kann (z. B.
     /// weil er nicht existiert – vorher [`Self::container_status`] prüfen).
     async fn container_is_managed(&self, name: &str) -> EngineResult<bool>;
+
+    /// Liefert die Container-Ports, die ein **existierender** Container auf
+    /// dem Host veröffentlicht (z. B. `[80, 443]`).
+    ///
+    /// Standardmäßig `None` (= unbekannt, nicht unterstützt); Podman und
+    /// Docker überschreiben das.
+    ///
+    /// # Errors
+    /// Engine-Fehler, wenn der Container nicht inspiziert werden kann.
+    async fn published_container_ports(&self, _name: &str) -> EngineResult<Option<Vec<u16>>> {
+        Ok(None)
+    }
 
     /// Prüft, ob ein Image lokal vorhanden ist.
     async fn image_exists(&self, image: &str) -> EngineResult<bool>;
@@ -554,15 +589,19 @@ pub(crate) fn build_run_args(spec: &ContainerSpec, selinux_enforcing: bool) -> V
     }
 
     for v in &spec.volumes {
-        // SELinux-Relabel-Suffix: :z (shared) oder :Z (private).
-        let suffix = if selinux_enforcing && v.selinux_relabel {
-            if v.shared {
-                ":z"
-            } else {
-                ":Z"
-            }
+        // Optionen: `ro` und SELinux-Relabel `z` (shared) bzw. `Z` (private),
+        // kombiniert als `:ro,Z`.
+        let mut opts: Vec<&str> = Vec::new();
+        if v.read_only {
+            opts.push("ro");
+        }
+        if selinux_enforcing && v.selinux_relabel {
+            opts.push(if v.shared { "z" } else { "Z" });
+        }
+        let suffix = if opts.is_empty() {
+            String::new()
         } else {
-            ""
+            format!(":{}", opts.join(","))
         };
         args.push("-v".into());
         args.push(format!("{}:{}{}", v.source, v.target, suffix));
@@ -638,6 +677,37 @@ fn managed_label_args(name: &str) -> Vec<String> {
         format!("{{{{index .Config.Labels \"{MANAGED_LABEL_KEY}\"}}}}"),
         name.into(),
     ]
+}
+
+/// Liest die veröffentlichten Container-Ports per `container inspect`
+/// (geteilte Implementierung, ohne Shell).
+pub(crate) async fn cli_published_container_ports(
+    binary: &str,
+    name: &str,
+) -> EngineResult<Option<Vec<u16>>> {
+    let out = run_cli(binary, published_ports_args(name)).await?;
+    Ok(Some(parse_published_ports(&out)))
+}
+
+/// Argumente für [`cli_published_container_ports`]: gibt die Schlüssel von
+/// `HostConfig.PortBindings` aus (z. B. `80/tcp 443/tcp `) – identisch bei
+/// Podman und Docker.
+fn published_ports_args(name: &str) -> Vec<String> {
+    vec![
+        "container".into(),
+        "inspect".into(),
+        "--format".into(),
+        "{{range $p, $b := .HostConfig.PortBindings}}{{$p}} {{end}}".into(),
+        name.into(),
+    ]
+}
+
+/// Parst die Ausgabe von [`published_ports_args`] (`80/tcp 443/tcp`) zu
+/// Container-Ports; Unlesbares wird übersprungen.
+fn parse_published_ports(raw: &str) -> Vec<u16> {
+    raw.split_whitespace()
+        .filter_map(|p| p.split('/').next()?.parse().ok())
+        .collect()
 }
 
 /// Übersetzt den rohen State-String der Engine in [`ContainerState`].
@@ -834,6 +904,31 @@ mod tests {
                 "/data/shared:/srv:z"
             ]
         );
+    }
+
+    #[test]
+    fn readonly_volume_gets_ro_and_private_relabel() {
+        let spec =
+            ContainerSpec::new("n", "img").with_readonly_volume("/certs", "/etc/nginx/certs");
+        assert_eq!(
+            values_of(&build_run_args(&spec, true), "-v"),
+            ["/certs:/etc/nginx/certs:ro,Z"]
+        );
+        assert_eq!(
+            values_of(&build_run_args(&spec, false), "-v"),
+            ["/certs:/etc/nginx/certs:ro"]
+        );
+    }
+
+    #[test]
+    fn published_ports_are_parsed() {
+        assert_eq!(parse_published_ports("80/tcp 443/tcp \n"), [80, 443]);
+        assert_eq!(parse_published_ports("80/tcp "), [80]);
+        assert!(parse_published_ports("").is_empty());
+        assert_eq!(parse_published_ports("x/tcp 443/udp"), [443]);
+        let args = published_ports_args("taurigon-proxy");
+        assert_eq!(&args[..2], ["container", "inspect"]);
+        assert_eq!(args.last().map(String::as_str), Some("taurigon-proxy"));
     }
 
     #[test]

@@ -112,8 +112,11 @@ Ausführen mit `cargo test` in `src-tauri/` (oder über `bun run check`).
 Frontend-Tests stehen als `*.test.js` neben dem getesteten Store in
 `src/lib/stores/` (z. B. `dialog.test.js`, `port.test.js`). Sie nutzen
 `node:test` und `node:assert/strict`, kein zusätzliches Test-Framework.
-Tauri-Aufrufe lassen sich so nicht testen; reine Logik gehört deshalb in
-eigene Dateien ohne `invoke` (wie `port.js`). Ausführen mit
+Reine Logik gehört in eigene Dateien bzw. Funktionen ohne `invoke` (wie
+`port.js` oder die Hilfsfunktionen oben in `ssl.js`). Welche Tauri-Commands
+mit welchen Argumenten aufgerufen werden, prüfen Vertragstests wie
+`ssl.invoke.test.js`: Sie ersetzen `window.__TAURI_INTERNALS__.invoke`
+durch einen Stub, der die Aufrufe protokolliert. Ausführen mit
 `bun test src/lib/stores/` (oder über `bun run check`).
 
 ---
@@ -227,7 +230,7 @@ Dienste sind im `ServiceKind`-Enum in `src-tauri/src/services/catalog.rs` defini
 
 1. Variante zum `ServiceKind`-Enum ergänzen.
 2. In `ALL`, `id()`, `from_id()`, `display_name()`, `container_name()`, `image()`, `default_host_port()`, `container_port()` und `build_spec()` behandeln.
-3. In `src-tauri/src/ports/mod.rs` das neue Port-Ziel in `PortTarget::ALL` und `index()` aufnehmen und die Array-Größe von `EffectivePorts` anpassen. Der Standard-Port darf mit keinem anderen Dienst und nicht mit dem Proxy (8080) kollidieren.
+3. In `src-tauri/src/ports/mod.rs` das neue Port-Ziel in `PortTarget::ALL` und `index()` aufnehmen und die Array-Größe von `EffectivePorts` anpassen. Der Standard-Port darf mit keinem anderen Dienst und nicht mit dem Proxy (8080 HTTP, 8443 HTTPS) kollidieren.
 4. Fertig – die UI listet den Dienst automatisch, inklusive Port-Editor.
 
 ---

@@ -17,7 +17,7 @@ use rusqlite::{params, Connection};
 
 use crate::engine::{EngineError, EngineResult, PUBLISH_HOST};
 use crate::services::catalog::ServiceKind;
-use crate::web::catalog::PROXY_HTTP_PORT;
+use crate::web::catalog::{ProxyPorts, PROXY_HTTPS_PORT, PROXY_HTTP_PORT};
 
 /// Kleinster erlaubter Port. Rootless-Podman kann Ports < 1024 nicht binden.
 pub const MIN_PORT: u16 = 1024;
@@ -29,15 +29,18 @@ pub enum PortTarget {
     Service(ServiceKind),
     /// Der Nginx-Reverse-Proxy (HTTP).
     Proxy,
+    /// Der Nginx-Reverse-Proxy (HTTPS, Container-Port 443).
+    ProxyHttps,
 }
 
 impl PortTarget {
     /// Alle Port-Ziele (Reihenfolge = Index in [`EffectivePorts`]).
-    pub const ALL: [PortTarget; 4] = [
+    pub const ALL: [PortTarget; 5] = [
         PortTarget::Service(ServiceKind::MariaDB),
         PortTarget::Service(ServiceKind::Postgres),
         PortTarget::Service(ServiceKind::Redis),
         PortTarget::Proxy,
+        PortTarget::ProxyHttps,
     ];
 
     /// Schlüssel in der Tabelle `port_overrides`.
@@ -45,6 +48,7 @@ impl PortTarget {
         match self {
             PortTarget::Service(kind) => kind.id(),
             PortTarget::Proxy => "proxy",
+            PortTarget::ProxyHttps => "proxy_https",
         }
     }
 
@@ -53,6 +57,7 @@ impl PortTarget {
         match self {
             PortTarget::Service(kind) => kind.display_name(),
             PortTarget::Proxy => "Nginx-Proxy",
+            PortTarget::ProxyHttps => "Nginx-Proxy (HTTPS)",
         }
     }
 
@@ -61,6 +66,7 @@ impl PortTarget {
         match self {
             PortTarget::Service(kind) => kind.default_host_port(),
             PortTarget::Proxy => PROXY_HTTP_PORT,
+            PortTarget::ProxyHttps => PROXY_HTTPS_PORT,
         }
     }
 
@@ -71,6 +77,7 @@ impl PortTarget {
             PortTarget::Service(ServiceKind::Postgres) => 1,
             PortTarget::Service(ServiceKind::Redis) => 2,
             PortTarget::Proxy => 3,
+            PortTarget::ProxyHttps => 4,
         }
     }
 
@@ -84,7 +91,7 @@ impl PortTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectivePorts {
     /// Ports in der Reihenfolge von [`PortTarget::ALL`].
-    ports: [u16; 4],
+    ports: [u16; 5],
 }
 
 impl EffectivePorts {
@@ -160,6 +167,59 @@ impl EffectivePorts {
     /// Effektiver Port des Proxys.
     pub fn proxy(&self) -> u16 {
         self.get(PortTarget::Proxy)
+    }
+
+    /// Effektiver HTTPS-Port des Proxys.
+    pub fn proxy_https(&self) -> u16 {
+        self.get(PortTarget::ProxyHttps)
+    }
+
+    /// Beide effektiven Proxy-Ports (HTTP + HTTPS).
+    pub fn proxy_ports(&self) -> ProxyPorts {
+        ProxyPorts {
+            http: self.proxy(),
+            https: self.proxy_https(),
+        }
+    }
+
+    /// Prüft vor einem Start, dass keines der `targets` seinen effektiven
+    /// Port mit einem anderen Port-Ziel teilt.
+    ///
+    /// Das kann nach einem Update passieren: Ein alter Override (z. B. 8443
+    /// für den Proxy oder einen Dienst) kollidiert mit einem neuen Standard
+    /// (HTTPS-Port 8443). Taurigon belegt dann nichts still um, sondern
+    /// meldet die Kollision.
+    ///
+    /// # Arguments
+    /// * `targets` - Die Ziele, die gestartet werden sollen.
+    ///
+    /// # Errors
+    /// Deutsche Meldung mit beiden Beteiligten und einem Lösungshinweis.
+    pub fn ensure_no_conflict(&self, targets: &[PortTarget]) -> Result<(), String> {
+        for target in targets {
+            let port = self.get(*target);
+            let Some(other) = PortTarget::ALL
+                .into_iter()
+                .find(|t| t != target && self.get(*t) == port)
+            else {
+                continue;
+            };
+            let hint = if *target == PortTarget::ProxyHttps || other == PortTarget::ProxyHttps {
+                "Bitte auf der Dienste-Seite den HTTPS-Port des Nginx-Proxys ändern.".to_string()
+            } else {
+                format!(
+                    "Bitte auf der Dienste-Seite den Port von {} oder {} ändern.",
+                    target.display_name(),
+                    other.display_name()
+                )
+            };
+            return Err(format!(
+                "Port {port} ist doppelt vergeben: {} und {} nutzen denselben Port. {hint}",
+                target.display_name(),
+                other.display_name()
+            ));
+        }
+        Ok(())
     }
 
     /// Kopie mit geändertem Port für ein Ziel.
@@ -277,7 +337,10 @@ mod tests {
     #[test]
     fn keys_are_unique_and_match_service_ids() {
         let keys: Vec<_> = PortTarget::ALL.iter().map(|t| t.key()).collect();
-        assert_eq!(keys, ["mariadb", "postgres", "redis", "proxy"]);
+        assert_eq!(
+            keys,
+            ["mariadb", "postgres", "redis", "proxy", "proxy_https"]
+        );
         for (i, t) in PortTarget::ALL.iter().enumerate() {
             assert_eq!(t.index(), i);
             assert_eq!(PortTarget::from_key(t.key()), Some(*t));
@@ -292,6 +355,82 @@ mod tests {
         assert_eq!(ports.service(ServiceKind::Postgres), 8432);
         assert_eq!(ports.service(ServiceKind::Redis), 8379);
         assert_eq!(ports.proxy(), PROXY_HTTP_PORT);
+        assert_eq!(ports.proxy_https(), PROXY_HTTPS_PORT);
+        assert_eq!(
+            ports.proxy_ports(),
+            ProxyPorts {
+                http: 8080,
+                https: 8443
+            }
+        );
+    }
+
+    #[test]
+    fn proxy_https_override_is_loaded() {
+        let conn = db();
+        save_override(&conn, PortTarget::ProxyHttps, 9443).unwrap();
+        let ports = EffectivePorts::load(&conn).unwrap();
+        assert_eq!(ports.proxy_https(), 9443);
+        assert_eq!(ports.proxy(), PROXY_HTTP_PORT);
+        assert_eq!(
+            PortTarget::from_key("proxy_https"),
+            Some(PortTarget::ProxyHttps)
+        );
+    }
+
+    #[test]
+    fn duplicate_effective_ports_after_update_are_reported() {
+        // Alter Override: Proxy (HTTP) auf 8443 – kollidiert mit dem neuen
+        // HTTPS-Standard.
+        let conn = db();
+        save_override(&conn, PortTarget::Proxy, 8443).unwrap();
+        let ports = EffectivePorts::load(&conn).unwrap();
+        // Keine stille Umbelegung.
+        assert_eq!(ports.proxy(), 8443);
+        assert_eq!(ports.proxy_https(), 8443);
+        let err = ports
+            .ensure_no_conflict(&[PortTarget::Proxy, PortTarget::ProxyHttps])
+            .unwrap_err();
+        assert!(err.contains("Port 8443 ist doppelt vergeben"), "{err}");
+        assert!(err.contains("Nginx-Proxy und Nginx-Proxy (HTTPS)"), "{err}");
+        assert!(err.contains("HTTPS-Port des Nginx-Proxys ändern"), "{err}");
+
+        // Dienst mit altem Override auf 8443.
+        let ports = EffectivePorts::defaults().with(MARIADB, 8443);
+        let err = ports.ensure_no_conflict(&[MARIADB]).unwrap_err();
+        assert!(
+            err.contains("MariaDB") && err.contains("Nginx-Proxy (HTTPS)"),
+            "{err}"
+        );
+        assert!(err.contains("HTTPS-Port"), "{err}");
+        // Unbeteiligte Ziele starten weiter.
+        assert!(ports
+            .ensure_no_conflict(&[POSTGRES, PortTarget::Proxy])
+            .is_ok());
+        assert!(EffectivePorts::defaults()
+            .ensure_no_conflict(&PortTarget::ALL)
+            .is_ok());
+    }
+
+    #[test]
+    fn validate_proxy_https_port() {
+        let ports = EffectivePorts::defaults();
+        let https = PortTarget::ProxyHttps;
+        // Kollision mit dem HTTP-Port des Proxys und mit Diensten.
+        let err = validate_port(https, 8080, &ports, |_| true).unwrap_err();
+        assert!(err.contains("Nginx-Proxy"), "{err}");
+        let err = validate_port(https, 8306, &ports, |_| true).unwrap_err();
+        assert!(err.contains("MariaDB"), "{err}");
+        // Umgekehrt: HTTP-Port bzw. Dienst-Port darf nicht den HTTPS-Port nehmen.
+        let err = validate_port(PortTarget::Proxy, 8443, &ports, |_| true).unwrap_err();
+        assert!(err.contains("Nginx-Proxy (HTTPS)"), "{err}");
+        let err = validate_port(MARIADB, 8443, &ports, |_| true).unwrap_err();
+        assert!(err.contains("Nginx-Proxy (HTTPS)"), "{err}");
+        // Bereich, belegt, eigener Port.
+        assert!(validate_port(https, 443, &ports, |_| true).is_err());
+        assert!(validate_port(https, 9443, &ports, |_| false).is_err());
+        assert_eq!(validate_port(https, 9443, &ports, |_| true), Ok(9443));
+        assert_eq!(validate_port(https, 8443, &ports, |_| false), Ok(8443));
     }
 
     #[test]
@@ -889,5 +1028,51 @@ mod tests {
         assert!(err.contains("nicht von Taurigon angelegt"), "{err}");
         assert!(!*saved.lock().unwrap());
         assert!(engine.calls().is_empty(), "{:?}", engine.calls());
+    }
+
+    #[test]
+    fn with_proxy_https_changes_only_the_https_proxy_port() {
+        let ports = EffectivePorts::defaults();
+        let new = ports.clone().with(PortTarget::ProxyHttps, 9443);
+        assert_eq!(
+            new.proxy_ports(),
+            ProxyPorts {
+                http: PROXY_HTTP_PORT,
+                https: 9443
+            }
+        );
+        let new = ports.with(PortTarget::Proxy, 9080);
+        assert_eq!(
+            new.proxy_ports(),
+            ProxyPorts {
+                http: 9080,
+                https: PROXY_HTTPS_PORT
+            }
+        );
+    }
+
+    #[test]
+    fn proxy_https_save_and_invalid_override_roundtrip() {
+        let conn = db();
+        save_override(&conn, PortTarget::ProxyHttps, 9443).unwrap();
+        save_override(&conn, PortTarget::Proxy, 9080).unwrap();
+        let ports = EffectivePorts::load(&conn).unwrap();
+        assert_eq!(
+            ports.proxy_ports(),
+            ProxyPorts {
+                http: 9080,
+                https: 9443
+            }
+        );
+        // Ungültiger gespeicherter HTTPS-Port → Standard.
+        conn.execute(
+            "UPDATE port_overrides SET port = 443 WHERE key = 'proxy_https'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            EffectivePorts::load(&conn).unwrap().proxy_https(),
+            PROXY_HTTPS_PORT
+        );
     }
 }

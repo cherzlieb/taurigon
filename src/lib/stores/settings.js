@@ -94,7 +94,7 @@ export const windowSizePreset = persisted(
   parseWindowPreset,
 );
 
-/** Skalierung der gesamten Oberfläche in Prozent (50–250, Schritt 25). */
+/** Skalierung der gesamten Oberfläche in Prozent (100–250, Schritt 25). */
 export const uiScale = persisted("uiScale", UI_SCALE.default, parseUiScale);
 
 /** Eigene Breite (nur bei Vorgabe "custom"), logische px. */
