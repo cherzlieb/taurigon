@@ -3,6 +3,7 @@
  */
 import { writable, get } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
+import { confirmDialog } from "#lib/stores/dialog";
 
 /**
  * @typedef {object} Project
@@ -68,21 +69,33 @@ export async function createProject(
 }
 
 /**
- * Löscht ein Projekt (mit Rückfrage zu den Dateien).
+ * Löscht ein Projekt (mit Rückfrage, optional inkl. Dateien).
  * @param {number} id
  * @param {string} name
  */
 export async function deleteProject(id, name) {
-  const proceed = confirm(`Projekt "${name}" löschen?`);
-  if (!proceed) return;
+  const result = await confirmDialog({
+    title: `Projekt „${name}“ löschen?`,
+    message:
+      "Das Projekt wird aus der Liste entfernt. Die Projektdateien bleiben " +
+      "erhalten, sofern du sie nicht ausdrücklich mitlöschst.",
+    confirmLabel: "Löschen",
+    danger: true,
+    option: {
+      label: "Projektdateien ebenfalls löschen",
+      hint: "Unwiderruflich – der Projektordner wird gelöscht.",
+      confirmLabel: "Löschen inkl. Dateien",
+    },
+  });
+  if (!result) return;
 
-  const deleteFiles = confirm(
-    `Sollen auch die DATEIEN von "${name}" gelöscht werden?\n\n` +
-      `OK = Dateien ebenfalls löschen (unwiderruflich!)\n` +
-      `Abbrechen = nur aus der Liste entfernen`,
-  );
-
-  await invoke("cmd_delete_project", { id, deleteFiles });
+  try {
+    await invoke("cmd_delete_project", { id, deleteFiles: result.option });
+  } catch (e) {
+    console.error("Projekt löschen fehlgeschlagen:", e);
+    alert(`Projekt konnte nicht gelöscht werden:\n${e}`);
+  }
+  // Liste in jedem Fall neu laden – auch ein Teilerfolg soll sichtbar sein.
   await loadProjects();
 }
 

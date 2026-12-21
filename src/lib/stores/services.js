@@ -7,6 +7,7 @@
  */
 import { writable, get } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
+import { confirmDialog } from "#lib/stores/dialog";
 
 /**
  * @typedef {object} ServiceInfo
@@ -121,23 +122,26 @@ export async function serviceAction(
 }
 
 /**
- * Entfernt einen Dienst (mit Rückfragen).
+ * Entfernt einen Dienst (mit Rückfrage, optional inkl. Daten).
  * @param {string} id
  * @param {string} name
  */
 export async function removeService(id, name) {
-  const proceed = confirm(
-    `Dienst "${name}" entfernen?\n\n` +
-      `OK = weiter zu den Lösch-Optionen\n` +
-      `Abbrechen = nichts tun`,
-  );
-  if (!proceed) return;
-
-  const alsoData = confirm(
-    `Sollen auch die persistenten DATEN von "${name}" gelöscht werden?\n\n` +
-      `OK = Daten ebenfalls löschen (unwiderruflich!)\n` +
-      `Abbrechen = nur Container, Daten behalten`,
-  );
+  const result = await confirmDialog({
+    title: `Dienst „${name}“ entfernen?`,
+    message:
+      "Der Container wird entfernt. Persistente Daten bleiben erhalten, " +
+      "sofern du sie nicht ausdrücklich mitlöschst.",
+    confirmLabel: "Entfernen",
+    danger: true,
+    option: {
+      label: "Persistente Daten ebenfalls löschen",
+      hint: "Unwiderruflich – die gespeicherten Daten gehen verloren.",
+      confirmLabel: "Entfernen inkl. Daten",
+    },
+  });
+  if (!result) return;
+  const alsoData = result.option;
 
   setBusy(id, true);
   try {

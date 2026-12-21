@@ -179,6 +179,8 @@ Daten (Systeminfo, Dienste, Projekte) werden in modulweiten Svelte-Stores gehalt
 
 Native HTML-Controls (z. B. `<select>`) rendern unter WebKitGTK nicht theme-konform. Deshalb existieren eigene Komponenten (`Select.svelte`) mit voller Styling-Kontrolle.
 
+Aus demselben Grund ersetzt `ConfirmDialog.svelte` das native `confirm()`. Die Komponente ist einmal global im Layout eingebunden; Stores öffnen den Dialog über `confirmDialog()` aus `src/lib/stores/dialog.js` und erhalten eine Promise (`null` bei Abbruch, sonst `{ option }` mit dem Zustand der optionalen Checkbox).
+
 ---
 
 ## Rechte-Konzept

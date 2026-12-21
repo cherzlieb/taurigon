@@ -14,7 +14,7 @@ Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 - ✅ Container-Engine-Abstraktion (Podman/Docker)
 - ✅ Gemeinsames Container-Netzwerk
 
-## Step 1 – MVP „Es läuft" 🚧
+## Step 1 – MVP „Es läuft" ✅
 
 - ✅ Dienstverwaltung (MariaDB, PostgreSQL, Redis)
 - ✅ Status-Monitoring mit farbigen Indikatoren
@@ -26,13 +26,13 @@ Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 - ✅ „Im Browser öffnen" für Projekte
 - ✅ Integriertes Terminal (Basis)
 
-## Step 2 – Komfort ⬜
+## Step 2 – Komfort 🚧
 
 - ✅ Datenbank-Wizard (DB + User + Rechte)
 - ⬜ SSL-Zertifikate via mkcert
 - ⬜ Terminal-Politur
 - ⬜ Erweiterte Einstellungen
-- ⬜ Bessere Lösch-Dialoge
+- ✅ Bessere Lösch-Dialoge
 
 ## Step 3 – Projekt-Templates ⬜
 
@@ -64,8 +64,6 @@ Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 
 - **Pull-Progress:** Aktuell werden Images synchron gepullt.
   Später: Live-Progress via Tauri-Events.
-- **Lösch-UX:** Aktuell `confirm()`-Dialoge. Später: sauberes Modal mit
-  Checkbox „Daten ebenfalls löschen".
 - **Netzwerk-Isolation:** Aktuell ein globales Netzwerk. Optional später
   Sub-Netzwerke pro Projekt.
 - **Terminal-Kontext:** Läuft auf dem Host. Optional später „im Container

@@ -7,6 +7,32 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ---
 
+## [Unreleased]
+
+### Hinzugefügt
+
+- Eigener Bestätigungsdialog (`ConfirmDialog.svelte`, Store `dialog.js` mit
+  Promise-API `confirmDialog()`); per Tastatur bedienbar (Fokus startet auf
+  „Abbrechen“, Escape bricht ab, Fokus bleibt im Dialog); Schutz gegen
+  versehentliches Bestätigen per Doppelklick auf den Auslöser
+- Erste Frontend-Tests (`src/lib/stores/dialog.test.js`, ohne Zusatzpaket);
+  `bun run check` führt sie per `bun test` mit aus
+
+### Geändert
+
+- Lösch-Abfragen für Dienste, Projekte und Datenbanken nutzen den neuen
+  Dialog statt verketteter `confirm()`-Aufrufe. Bei Diensten und Projekten
+  gibt es eine Checkbox „Persistente Daten ebenfalls löschen“ bzw.
+  „Projektdateien ebenfalls löschen“ (standardmäßig aus); der Button-Text
+  passt sich an
+
+### Behoben
+
+- Fehler beim Löschen von Projekten und Datenbanken werden jetzt angezeigt
+  statt stillschweigend verschluckt
+
+---
+
 ## [0.2.0] – 
 
 ### Hinzugefügt

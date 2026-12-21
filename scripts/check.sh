@@ -22,6 +22,9 @@ cargo test
 
 cd "$ROOT"
 
+section "bun test (Frontend-Stores)"
+bun test src/lib/stores/
+
 section "bun run build"
 bun run build
 
