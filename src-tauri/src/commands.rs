@@ -518,10 +518,14 @@ pub async fn cmd_start_web_component(state: State<'_, AppState>, id: String) -> 
 pub async fn cmd_stop_web_component(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let component = parse_web_component(&id)?;
     let _ops = state.lock_ops().await;
+    let projects = {
+        let conn = state.db();
+        ProjectManager::new(&conn).list()?
+    };
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
     WebManager::new(engine.as_ref())
-        .stop_component(component)
+        .stop_component(component, &projects)
         .await
         .map_err(|e| e.to_string())
 }
@@ -599,8 +603,16 @@ pub async fn cmd_remove_web_component(
     let web = WebManager::new(engine.as_ref());
     web.remove_component(component)
         .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    // Ohne PHP-FPM zeigen dessen Projekte eine 503-Seite (best effort).
+    if matches!(component, WebComponent::Php(_)) {
+        let projects = {
+            let conn = state.db();
+            ProjectManager::new(&conn).list()?
+        };
+        let _ = web.sync_vhosts(&projects).await;
+    }
+    Ok(())
 }
 
 // ============================================================================

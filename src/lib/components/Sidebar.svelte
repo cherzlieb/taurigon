@@ -6,6 +6,7 @@
     Server,
     FolderGit2,
     Database,
+    ScrollText,
     Settings,
     Sun,
     Moon,
@@ -16,6 +17,7 @@
     { href: "/services", label: "Dienste", icon: Server },
     { href: "/projects", label: "Projekte", icon: FolderGit2 },
     { href: "/databases", label: "Datenbanken", icon: Database },
+    { href: "/logs", label: "Logs", icon: ScrollText },
     { href: "/settings", label: "Einstellungen", icon: Settings },
   ];
 

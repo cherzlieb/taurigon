@@ -67,3 +67,49 @@ pub fn generate(name: &str, domain: &str, project_type: &str, php_version: Optio
             .replace("__NAME__", name)
     }
 }
+
+/// Template für PHP-Projekte, deren PHP-FPM-Container nicht läuft.
+///
+/// Nginx löst `fastcgi_pass <container>` beim Start/Reload auf und startet
+/// nicht, wenn der Container fehlt. Statt der normalen Config bekommt das
+/// Projekt dann eine verständliche 503-Antwort.
+const TPL_PHP_UNAVAILABLE: &str = r#"server {
+    listen 80;
+    server_name __DOMAIN__;
+    default_type text/plain;
+    return 503 "Taurigon: PHP-FPM __VERSION__ ist nicht gestartet.\n";
+}
+"#;
+
+/// Generiert die Platzhalter-Config für ein PHP-Projekt, dessen PHP-FPM
+/// nicht läuft.
+///
+/// # Arguments
+/// * `domain`      - Server-Name, z. B. "myapp.localhost".
+/// * `php_version` - z. B. "8.6" (bereits validiert).
+pub fn generate_php_unavailable(domain: &str, php_version: &str) -> String {
+    TPL_PHP_UNAVAILABLE
+        .replace("__DOMAIN__", domain)
+        .replace("__VERSION__", php_version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn php_config_forwards_to_the_php_container() {
+        let c = generate("shop", "shop.localhost", "php", Some("8.3"));
+        assert!(c.contains("fastcgi_pass taurigon-php83:9000;"), "{c}");
+    }
+
+    #[test]
+    fn unavailable_config_has_no_upstream() {
+        let c = generate_php_unavailable("shop.localhost", "8.6");
+        assert!(c.contains("server_name shop.localhost;"), "{c}");
+        assert!(c.contains("PHP-FPM 8.6 ist nicht gestartet"), "{c}");
+        // Ohne fastcgi_pass startet Nginx auch ohne PHP-Container.
+        assert!(!c.contains("fastcgi_pass"), "{c}");
+        assert!(c.contains("return 503"), "{c}");
+    }
+}

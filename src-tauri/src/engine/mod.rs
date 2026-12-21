@@ -415,6 +415,16 @@ pub async fn container_logs(
 //  `binary`-Parameter engine-agnostisch. Die beiden Engine-Structs delegieren
 //  nur hierher – so gibt es keine doppelte Logik.
 
+/// Erzeugt ein Kommando für die Engine-Binary – unter WSL mit bereinigtem
+/// `PATH` (siehe [`crate::system::path`]), sonst unverändert.
+fn engine_command(binary: &str) -> Command {
+    let mut cmd = Command::new(binary);
+    if let Some(path) = crate::system::path::engine_path() {
+        cmd.env("PATH", path);
+    }
+    cmd
+}
+
 /// Führt ein Engine-Kommando aus und liefert stdout zurück.
 ///
 /// # Arguments
@@ -426,7 +436,7 @@ pub async fn container_logs(
 /// - [`EngineError::CommandFailed`] bei Exit-Code ≠ 0.
 /// - [`EngineError::Io`] bei sonstigen Prozessfehlern.
 pub(crate) async fn run_cli(binary: &str, args: Vec<String>) -> EngineResult<String> {
-    let output = Command::new(binary)
+    let output = engine_command(binary)
         .args(&args)
         .output()
         .await
@@ -669,7 +679,7 @@ pub(crate) async fn cli_logs(binary: &str, name: &str, tail: u32) -> EngineResul
         tail.to_string(),
         name.to_string(),
     ];
-    let output = Command::new(binary)
+    let output = engine_command(binary)
         .args(&args)
         .output()
         .await

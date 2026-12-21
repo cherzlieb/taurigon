@@ -182,6 +182,16 @@ fn detect_engine() -> Option<DetectedEngine> {
     None
 }
 
+/// Erzeugt ein Kommando für eine Engine-Binary – unter WSL mit bereinigtem
+/// `PATH` (siehe [`super::path`]), sonst unverändert.
+fn engine_command(binary: &str) -> Command {
+    let mut cmd = Command::new(binary);
+    if let Some(path) = super::path::engine_path() {
+        cmd.env("PATH", path);
+    }
+    cmd
+}
+
 /// Ruft die Version einer Engine ab und prüft damit implizit ihre Lauffähigkeit.
 ///
 /// # Arguments
@@ -191,7 +201,7 @@ fn detect_engine() -> Option<DetectedEngine> {
 /// - `Some(version)` wenn der Befehl erfolgreich (Exit-Code 0) lief
 /// - `None` wenn das Binary fehlt oder der Aufruf fehlschlug
 fn engine_version(binary: &str) -> Option<String> {
-    let output = Command::new(binary)
+    let output = engine_command(binary)
         .args(["version", "--format", "{{.Client.Version}}"])
         .output()
         .ok()?;
@@ -215,7 +225,7 @@ fn engine_version(binary: &str) -> Option<String> {
 /// # Returns
 /// [`EngineMode::Rootless`] im Normalfall, sonst [`EngineMode::RootEquivalent`].
 fn detect_podman_mode() -> EngineMode {
-    let output = Command::new("podman")
+    let output = engine_command("podman")
         .args(["info", "--format", "{{.Host.Security.Rootless}}"])
         .output();
 
