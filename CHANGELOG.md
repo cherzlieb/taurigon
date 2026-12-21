@@ -9,6 +9,10 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+---
+
+## [0.3.0] – 2026-12-21
+
 ### Hinzugefügt
 
 - Eigener Bestätigungsdialog (`ConfirmDialog.svelte`, Store `dialog.js` mit
@@ -130,7 +134,7 @@ ebenfalls neu.
 
 ---
 
-## [0.2.0] – 
+## [0.2.0] – 2026-08-28
 
 ### Hinzugefügt
 
