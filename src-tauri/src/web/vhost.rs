@@ -53,12 +53,7 @@ const TPL_STATIC: &str = r#"server {
 ///
 /// # Returns
 /// Der fertige Config-Text.
-pub fn generate(
-    name: &str,
-    domain: &str,
-    project_type: &str,
-    php_version: Option<&str>,
-) -> String {
+pub fn generate(name: &str, domain: &str, project_type: &str, php_version: Option<&str>) -> String {
     if project_type == "php" {
         let version = php_version.unwrap_or("8.3");
         let php = php_container_name(version);

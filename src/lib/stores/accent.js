@@ -8,20 +8,21 @@
 import { writable } from "svelte/store";
 import { browser } from "$app/env";
 
-/** Eine wählbare Akzentfarbe mit ihren RGB-Werten (space-separated). */
-export type AccentColor = {
-  id: string;
-  name: string;
-  /** RGB-Werte des 500er-Shades, z. B. "59 130 246". */
-  shade500: string;
-  /** RGB-Werte des 600er-Shades. */
-  shade600: string;
-  /** Hex des 600er-Shades – nur für die Vorschau-Swatches in der UI. */
-  preview: string;
-};
+/**
+ * Eine wählbare Akzentfarbe mit ihren RGB-Werten (space-separated).
+ * @typedef {object} AccentColor
+ * @property {string} id
+ * @property {string} name
+ * @property {string} shade500 RGB-Werte des 500er-Shades, z. B. "59 130 246".
+ * @property {string} shade600 RGB-Werte des 600er-Shades.
+ * @property {string} preview Hex des 600er-Shades – nur für die Vorschau-Swatches in der UI.
+ */
 
-/** Alle verfügbaren Akzentfarben (Tailwind-Paletten). */
-export const ACCENT_COLORS: AccentColor[] = [
+/**
+ * Alle verfügbaren Akzentfarben (Tailwind-Paletten).
+ * @type {AccentColor[]}
+ */
+export const ACCENT_COLORS = [
   { id: "blue",   name: "Blau",    shade500: "59 130 246",  shade600: "37 99 235",  preview: "#2563eb" },
   { id: "indigo", name: "Indigo",  shade500: "99 102 241",  shade600: "79 70 229",  preview: "#4f46e5" },
   { id: "purple", name: "Violett", shade500: "168 85 247",  shade600: "147 51 234", preview: "#9333ea" },
@@ -37,18 +38,26 @@ export const ACCENT_COLORS: AccentColor[] = [
 const STORAGE_KEY = "accent";
 const DEFAULT_ID = "blue";
 
-/** Ermittelt die gespeicherte Farbe oder den Default. */
-function initialAccent(): AccentColor {
+/**
+ * Ermittelt die gespeicherte Farbe oder den Default.
+ * @returns {AccentColor}
+ */
+function initialAccent() {
   if (browser) {
     const stored = localStorage.getItem(STORAGE_KEY);
     const found = ACCENT_COLORS.find((c) => c.id === stored);
     if (found) return found;
   }
-  return ACCENT_COLORS.find((c) => c.id === DEFAULT_ID)!;
+  return /** @type {AccentColor} */ (
+    ACCENT_COLORS.find((c) => c.id === DEFAULT_ID)
+  );
 }
 
-/** Setzt die CSS-Variablen auf <html>. */
-function applyAccent(color: AccentColor) {
+/**
+ * Setzt die CSS-Variablen auf <html>.
+ * @param {AccentColor} color
+ */
+function applyAccent(color) {
   if (!browser) return;
   const root = document.documentElement;
   root.style.setProperty("--accent-500", color.shade500);
@@ -56,12 +65,15 @@ function applyAccent(color: AccentColor) {
 }
 
 function createAccentStore() {
-  const { subscribe, set } = writable<AccentColor>(initialAccent());
+  const { subscribe, set } = writable(initialAccent());
 
   return {
     subscribe,
-    /** Wählt eine Farbe per ID. */
-    select(id: string) {
+    /**
+     * Wählt eine Farbe per ID.
+     * @param {string} id
+     */
+    select(id) {
       const color = ACCENT_COLORS.find((c) => c.id === id);
       if (!color) return;
       if (browser) localStorage.setItem(STORAGE_KEY, id);

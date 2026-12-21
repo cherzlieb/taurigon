@@ -8,21 +8,28 @@
 import { writable, get } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
 
-export type SystemInfo = {
-  engine_kind: string | null;
-  engine_mode: string | null;
-  engine_version: string | null;
-  distro: string;
-  selinux_enforcing: boolean;
-  is_ready: boolean;
-};
+/**
+ * @typedef {object} SystemInfo
+ * @property {string | null} engine_kind
+ * @property {string | null} engine_mode
+ * @property {string | null} engine_version
+ * @property {string} distro
+ * @property {boolean} selinux_enforcing
+ * @property {boolean} is_ready
+ */
 
-/** Die aktuellen Systeminfos (null = noch nie geladen). */
-export const systemInfo = writable<SystemInfo | null>(null);
+/**
+ * Die aktuellen Systeminfos (null = noch nie geladen).
+ * @type {import("svelte/store").Writable<SystemInfo | null>}
+ */
+export const systemInfo = writable(null);
 /** Läuft gerade ein Ladevorgang? */
 export const systemLoading = writable(false);
-/** Letzter Fehler, falls vorhanden. */
-export const systemError = writable<string | null>(null);
+/**
+ * Letzter Fehler, falls vorhanden.
+ * @type {import("svelte/store").Writable<string | null>}
+ */
+export const systemError = writable(null);
 
 /**
  * Lädt die Systeminfo (immer frisch vom Backend).
@@ -37,7 +44,7 @@ export async function loadSystemInfo(force = false) {
   systemError.set(null);
 
   try {
-    const info = await invoke<SystemInfo>("cmd_inspect_system");
+    const info = /** @type {SystemInfo} */ (await invoke("cmd_inspect_system"));
     systemInfo.set(info);
   } catch (e) {
     systemError.set(String(e));

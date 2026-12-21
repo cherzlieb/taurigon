@@ -1,13 +1,15 @@
 import adapter from "@sveltejs/adapter-static";
 import { sveltekit } from "@sveltejs/kit/vite";
 import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
+import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
-// @ts-expect-error – process ist in Node-Kontext vorhanden.
 const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig({
   plugins: [
+    // Tailwind v4 läuft als Vite-Plugin (ersetzt PostCSS + autoprefixer).
+    tailwindcss(),
     sveltekit({
       adapter: adapter({
         pages: "build",

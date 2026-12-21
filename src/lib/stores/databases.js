@@ -4,16 +4,22 @@
 import { writable, get } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
 
-export type DbKind = "mariadb" | "postgres";
-export type DatabaseInfo = { name: string };
+/** @typedef {"mariadb" | "postgres"} DbKind */
+/** @typedef {{ name: string }} DatabaseInfo */
 
-/** Datenbanken je Engine. */
-export const databases = writable<Record<DbKind, DatabaseInfo[]>>({
+/**
+ * Datenbanken je Engine.
+ * @type {import("svelte/store").Writable<Record<DbKind, DatabaseInfo[]>>}
+ */
+export const databases = writable({
   mariadb: [],
   postgres: [],
 });
-/** Verfügbarkeit (läuft der Container?) je Engine. */
-export const dbAvailable = writable<Record<DbKind, boolean>>({
+/**
+ * Verfügbarkeit (läuft der Container?) je Engine.
+ * @type {import("svelte/store").Writable<Record<DbKind, boolean>>}
+ */
+export const dbAvailable = writable({
   mariadb: false,
   postgres: false,
 });
@@ -24,12 +30,16 @@ export const dbLoading = writable(false);
 export async function loadDatabases() {
   dbLoading.set(true);
   try {
-    for (const kind of ["mariadb", "postgres"] as DbKind[]) {
-      const available = await invoke<boolean>("cmd_db_available", { kind });
+    for (const kind of /** @type {DbKind[]} */ (["mariadb", "postgres"])) {
+      const available = /** @type {boolean} */ (
+        await invoke("cmd_db_available", { kind })
+      );
       dbAvailable.update((a) => ({ ...a, [kind]: available }));
 
       if (available) {
-        const list = await invoke<DatabaseInfo[]>("cmd_db_list", { kind });
+        const list = /** @type {DatabaseInfo[]} */ (
+          await invoke("cmd_db_list", { kind })
+        );
         databases.update((d) => ({ ...d, [kind]: list }));
       } else {
         databases.update((d) => ({ ...d, [kind]: [] }));
@@ -52,14 +62,22 @@ export async function ensureDatabases() {
   }
 }
 
-/** Legt eine Datenbank an. */
-export async function createDatabase(kind: DbKind, name: string) {
+/**
+ * Legt eine Datenbank an.
+ * @param {DbKind} kind
+ * @param {string} name
+ */
+export async function createDatabase(kind, name) {
   await invoke("cmd_db_create", { kind, name });
   await loadDatabases();
 }
 
-/** Löscht eine Datenbank (mit Rückfrage). */
-export async function dropDatabase(kind: DbKind, name: string) {
+/**
+ * Löscht eine Datenbank (mit Rückfrage).
+ * @param {DbKind} kind
+ * @param {string} name
+ */
+export async function dropDatabase(kind, name) {
   const ok = confirm(
     `Datenbank "${name}" wirklich löschen?\n\nDies ist unwiderruflich!`,
   );
@@ -68,12 +86,18 @@ export async function dropDatabase(kind: DbKind, name: string) {
   await loadDatabases();
 }
 
-/** Legt einen Benutzer an. */
+/**
+ * Legt einen Benutzer an.
+ * @param {DbKind} kind
+ * @param {string} database
+ * @param {string} user
+ * @param {string} password
+ */
 export async function createDbUser(
-  kind: DbKind,
-  database: string,
-  user: string,
-  password: string,
+  kind,
+  database,
+  user,
+  password,
 ) {
   await invoke("cmd_db_create_user", { kind, database, user, password });
 }

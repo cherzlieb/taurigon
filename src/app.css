@@ -1,8 +1,51 @@
 @import "@xterm/xterm/css/xterm.css";
+@import "tailwindcss";
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+/* "class"-Strategie: Dark-Mode wird über <html class="dark"> gesteuert,
+   damit wir einen Theme-Toggle bauen können. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Akzentfarbe über CSS-Variablen (zur Laufzeit wechselbar, gesetzt in
+   app.html bzw. stores/accent.ts). "inline", damit der var()-Bezug direkt in
+   den Utilities landet; Opacity-Modifier wie accent-600/10 funktionieren
+   in v4 automatisch per color-mix(). */
+@theme inline {
+  --color-accent: rgb(var(--accent-600));
+  --color-accent-500: rgb(var(--accent-500));
+  --color-accent-600: rgb(var(--accent-600));
+}
+
+/* Semantische Status-Farben für Dienst-Indikatoren. */
+@theme {
+  --color-status-running: #22c55e; /* grün */
+  --color-status-stopped: #ef4444; /* rot */
+  --color-status-pending: #f59e0b; /* orange */
+  --color-status-unknown: #6b7280; /* grau */
+}
+
+/* Kompatibilität zu Tailwind v3: In v4 ist die Standard-Rahmenfarbe
+   currentColor, Placeholder nutzen die Textfarbe mit 50 % Deckkraft und
+   Buttons haben cursor: default. Damit das Aussehen gleich bleibt, werden
+   die v3-Standards hier wiederhergestellt. */
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentColor);
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-gray-400);
+  }
+
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
 
 /* Globale Basis: sanfte Übergänge, System-Schrift, kein Text-Highlight beim
    Klicken auf UI-Buttons (Desktop-App-Feeling). */

@@ -1,4 +1,4 @@
-<script lang="ts">
+<script>
   import { Check, Sun, Moon, CodeXml } from "@lucide/svelte";
   import { theme } from "#lib/stores/theme";
   import { accent, ACCENT_COLORS } from "#lib/stores/accent";
@@ -107,7 +107,7 @@
         bind:value={$editorCommand}
         placeholder="code {'{path}'}"
         class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2
-              text-sm outline-none focus:border-accent-500
+              text-sm outline-hidden focus:border-accent-500
               dark:border-gray-700 dark:bg-gray-800"
       />
       <p class="mt-2 text-xs text-gray-500">

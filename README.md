@@ -39,18 +39,37 @@ eine aufgeräumte grafische Oberfläche.
   neustarten, entfernen – alles per Klick
 - **Status-Monitoring** – farbige Live-Indikatoren, Port-Anzeige
 - **Datenpersistenz** – Volumes überleben Container-Neustarts
-- **Projektverwaltung** – PHP-/statische Projekte anlegen, im Editor öffnen
+- **Projektverwaltung** – PHP-/statische Projekte anlegen, im Editor oder
+  Browser öffnen
+- **Web-Stack** – Nginx-Reverse-Proxy für `.localhost`-Domains (Port 8080),
+  geteilte PHP-FPM-Container (8.2 / 8.3 / 8.4)
+- **Datenbank-Wizard** – Datenbanken und Benutzer in MariaDB/PostgreSQL anlegen
+- **Integriertes Terminal** – Shell im Projektverzeichnis
 - **Moderne UI** – Dark/Light-Theme, wählbare Akzentfarben, Vektor-Icons
 
 ### 🚧 In Arbeit / Geplant
 
-- Nginx-Reverse-Proxy für `.localhost`-Domains
-- PHP-FPM-Container (Versionen 8.2 / 8.3 / 8.4, geteilt)
 - SSL-Zertifikate via mkcert
-- Datenbank-Wizard (DB + Benutzer anlegen)
-- Integriertes Terminal mit Projektkontext
+- Terminal-Politur, erweiterte Einstellungen
+- Projekt-Templates (Laravel, WordPress)
 
 👉 Vollständige Planung in der [Roadmap](docs/ROADMAP.md).
+
+---
+
+## 🧰 Tech-Stack
+
+| Bereich | Technik |
+|---|---|
+| **Desktop-Rahmen** | Tauri 2 |
+| **Backend** | Rust (≥ 1.92), tokio, rusqlite (SQLite gebündelt), portable-pty |
+| **Frontend** | SvelteKit mit Svelte 5, **JavaScript** (Typen per JSDoc, kein TypeScript) |
+| **Styling** | Tailwind CSS 4 über `@tailwindcss/vite` (Konfiguration in `src/app.css`) |
+| **Build** | Vite, Bun als Paketmanager |
+| **UI-Bausteine** | Lucide-Icons, xterm.js fürs Terminal |
+
+Abhängigkeiten werden bewusst klein gehalten; die npm-Pakete sind in
+`package.json` auf feste Versionen gepinnt.
 
 ---
 
@@ -66,6 +85,14 @@ eine aufgeräumte grafische Oberfläche.
 > läuft. Docker funktioniert, benötigt aber meist die `docker`-Gruppe
 > (root-äquivalent).
 
+Zum Bauen aus dem Quellcode zusätzlich:
+
+| Komponente | Version / Hinweis |
+|---|---|
+| **Rust** | ≥ 1.92, mit `rustfmt` und `clippy` |
+| **Bun** | Paketmanager & Runtime fürs Frontend |
+| **Tauri-System-Pakete** | WebKitGTK 4.1 u. a., siehe [Entwicklung](docs/DEVELOPMENT.md#system-dependencies-tauri) |
+
 ---
 
 ## 🏁 Quick Start
@@ -80,3 +107,37 @@ bun install
 
 # App im Entwicklungsmodus starten
 bun run tauri dev
+```
+
+### Wichtige Befehle
+
+| Befehl | Zweck |
+|---|---|
+| `bun run tauri dev` | App im Dev-Modus starten |
+| `bun run tauri build` | Produktions-Build |
+| `bun run check` | Alle Prüfungen: `cargo fmt --check`, `cargo clippy`, `cargo test`, Frontend-Build |
+
+Details, Code-Konventionen und Tests in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+---
+
+## 🔐 Sicherheit
+
+Taurigon ist ein Werkzeug für die **lokale Entwicklung**:
+
+- **Nur lokal erreichbar** – alle Container-Ports (MariaDB 8306,
+  PostgreSQL 8432, Redis 8379, Proxy 8080) werden ausschließlich an
+  `127.0.0.1` gebunden und sind aus dem Netzwerk nicht erreichbar. Sie
+  antworten nur über IPv4-Loopback (`127.0.0.1`), nicht über `::1`.
+- **Standardpasswörter nur für die Entwicklung** – MariaDB (`root`/`root`) und
+  PostgreSQL (`postgres`/`postgres`) laufen mit festen Standardzugängen, Redis
+  ohne Passwort. Für Produktivdaten oder öffentlich erreichbare Systeme ist
+  Taurigon nicht gedacht.
+- **Geprüfte Eingaben** – Projekt-, Datenbank- und Benutzernamen, Projekttyp
+  und PHP-Version werden gegen Allowlists geprüft; Datenbank-Befehle laufen
+  ohne Shell.
+
+> ⚠️ **Upgrade-Hinweis:** Container, die mit einer älteren Version angelegt
+> wurden, sind noch an alle Netzwerk-Interfaces (`0.0.0.0`) gebunden. Sie müssen einmal entfernt und neu
+> erstellt werden – die Daten in den Volumes bleiben erhalten. Details im
+> [Changelog](CHANGELOG.md).

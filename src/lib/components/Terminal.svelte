@@ -1,22 +1,36 @@
-<script lang="ts">
+<script>
   import { onMount, onDestroy } from "svelte";
   import { Terminal } from "@xterm/xterm";
   import { FitAddon } from "@xterm/addon-fit";
   // import "@xterm/xterm/css/xterm.css";
   import { invoke } from "@tauri-apps/api/core";
-  import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+  import { listen } from "@tauri-apps/api/event";
 
-  /** Arbeitsverzeichnis (Projektpfad). */
-  export let cwd: string;
-  /** Eindeutige Session-ID. */
-  export let sessionId: string;
+  /** @typedef {import("@tauri-apps/api/event").UnlistenFn} UnlistenFn */
 
-  let el: HTMLDivElement;
-  let term: Terminal;
-  let fit: FitAddon;
-  let unlistenOutput: UnlistenFn | undefined;
-  let unlistenClosed: UnlistenFn | undefined;
-  let onWinResize: (() => void) | undefined;
+  /**
+   * Arbeitsverzeichnis (Projektpfad).
+   * @type {string}
+   */
+  export let cwd;
+  /**
+   * Eindeutige Session-ID.
+   * @type {string}
+   */
+  export let sessionId;
+
+  /** @type {HTMLDivElement} */
+  let el;
+  /** @type {Terminal} */
+  let term;
+  /** @type {FitAddon} */
+  let fit;
+  /** @type {UnlistenFn | undefined} */
+  let unlistenOutput;
+  /** @type {UnlistenFn | undefined} */
+  let unlistenClosed;
+  /** @type {(() => void) | undefined} */
+  let onWinResize;
 
   onMount(async () => {
     // xterm initialisieren.
@@ -36,8 +50,9 @@
     fit.fit();
 
     // Output-Events vom Backend → ins Terminal schreiben.
-    unlistenOutput = await listen<{ sessionId: string; data: string }>(
+    unlistenOutput = await listen(
       "terminal-output",
+      /** @param {import("@tauri-apps/api/event").Event<{ sessionId: string; data: string }>} event */
       (event) => {
         if (event.payload.sessionId === sessionId) {
           term.write(event.payload.data);
@@ -46,7 +61,7 @@
     );
 
     // Session-Ende signalisieren.
-    unlistenClosed = await listen<string>("terminal-closed", (event) => {
+    unlistenClosed = await listen("terminal-closed", (event) => {
       if (event.payload === sessionId) {
         term.write("\r\n\x1b[90m[Prozess beendet]\x1b[0m\r\n");
       }

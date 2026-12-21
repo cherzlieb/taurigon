@@ -6,10 +6,11 @@
 
 pub mod model;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection};
 
+use crate::web::catalog::is_supported_php_version;
 use model::Project;
 
 /// Vorlage für ein leeres PHP-Projekt.
@@ -98,15 +99,14 @@ impl<'a> ProjectManager<'a> {
     ) -> Result<Project, String> {
         let name = name.trim().to_lowercase();
         validate_name(&name)?;
+        validate_project_type(project_type)?;
+        let php_version = normalize_php_version(project_type, php_version)?;
 
         let domain = format!("{name}.localhost");
         let path = self.projects_root.join(&name);
 
         if path.exists() {
-            return Err(format!(
-                "Verzeichnis existiert bereits: {}",
-                path.display()
-            ));
+            return Err(format!("Verzeichnis existiert bereits: {}", path.display()));
         }
 
         // Verzeichnis + Start-Dateien anlegen.
@@ -151,9 +151,11 @@ impl<'a> ProjectManager<'a> {
         // Pfad vor dem Löschen merken.
         let path: Option<String> = self
             .conn
-            .query_row("SELECT path FROM projects WHERE id = ?1", params![id], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT path FROM projects WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
             .ok();
 
         self.conn
@@ -170,7 +172,7 @@ impl<'a> ProjectManager<'a> {
 }
 
 /// Legt die Start-Dateien je nach Projekttyp an.
-fn scaffold(path: &PathBuf, project_type: &str) -> std::io::Result<()> {
+fn scaffold(path: &Path, project_type: &str) -> std::io::Result<()> {
     match project_type {
         "static" => std::fs::write(path.join("index.html"), STATIC_HTML)?,
         // Default: PHP.
@@ -179,18 +181,62 @@ fn scaffold(path: &PathBuf, project_type: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Validiert einen Projektnamen: nur `a-z`, `0-9`, `-`; nicht leer.
-fn validate_name(name: &str) -> Result<(), String> {
+/// Unterstützte Projekttypen.
+pub const PROJECT_TYPES: [&str; 2] = ["php", "static"];
+
+/// Maximale Länge eines Projektnamens (= DNS-Label von `<name>.localhost`).
+const MAX_NAME_LEN: usize = 63;
+
+/// Validiert den Projekttyp gegen [`PROJECT_TYPES`].
+pub(crate) fn validate_project_type(project_type: &str) -> Result<(), String> {
+    if PROJECT_TYPES.contains(&project_type) {
+        Ok(())
+    } else {
+        Err(format!("Unbekannter Projekttyp: {project_type}"))
+    }
+}
+
+/// Prüft die PHP-Version passend zum Projekttyp.
+///
+/// - `"php"`: Version ist Pflicht und muss in
+///   [`PHP_VERSIONS`](crate::web::catalog::PHP_VERSIONS) stehen.
+/// - sonst (statisch): Version wird verworfen (`None`).
+///
+/// Die Version fließt in Image-, Container-Namen und vHost-Config ein,
+/// deshalb gilt eine strikte Allowlist.
+pub(crate) fn normalize_php_version(
+    project_type: &str,
+    php_version: Option<String>,
+) -> Result<Option<String>, String> {
+    if project_type != "php" {
+        return Ok(None);
+    }
+    match php_version {
+        Some(v) if is_supported_php_version(&v) => Ok(Some(v)),
+        Some(v) => Err(format!("Nicht unterstützte PHP-Version: {v}")),
+        None => Err("Für PHP-Projekte muss eine PHP-Version angegeben werden.".into()),
+    }
+}
+
+/// Validiert einen Projektnamen: nur `a-z`, `0-9`, `-`; 1–63 Zeichen; kein
+/// Bindestrich am Anfang/Ende.
+///
+/// Der Name wird zu Verzeichnisname, Dateiname der vHost-Config und
+/// Subdomain – daher keine Punkte, Schrägstriche oder Leerzeichen.
+pub(crate) fn validate_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("Der Projektname darf nicht leer sein.".into());
+    }
+    if name.len() > MAX_NAME_LEN {
+        return Err(format!(
+            "Der Projektname darf höchstens {MAX_NAME_LEN} Zeichen lang sein."
+        ));
     }
     let valid = name
         .chars()
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if !valid {
-        return Err(
-            "Nur Kleinbuchstaben, Ziffern und Bindestriche sind erlaubt.".into(),
-        );
+        return Err("Nur Kleinbuchstaben, Ziffern und Bindestriche sind erlaubt.".into());
     }
     if name.starts_with('-') || name.ends_with('-') {
         return Err("Der Name darf nicht mit einem Bindestrich beginnen/enden.".into());
@@ -203,4 +249,171 @@ fn default_projects_root() -> PathBuf {
     dirs::data_dir()
         .map(|d| d.join("taurigon").join("projects"))
         .unwrap_or_else(|| PathBuf::from("./taurigon-data/projects"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ---- validate_name -------------------------------------------------------
+
+    #[test]
+    fn name_accepts_valid_names() {
+        let max = "a".repeat(MAX_NAME_LEN);
+        for name in [
+            "a",
+            "1",
+            "shop",
+            "my-app",
+            "app2",
+            "a-b-c",
+            "123",
+            max.as_str(),
+        ] {
+            assert!(validate_name(name).is_ok(), "sollte gültig sein: {name:?}");
+        }
+    }
+
+    #[test]
+    fn name_rejects_empty_and_too_long() {
+        assert!(validate_name("").is_err());
+        assert!(validate_name(&"a".repeat(MAX_NAME_LEN + 1)).is_err());
+        assert_eq!(MAX_NAME_LEN, 63);
+    }
+
+    #[test]
+    fn name_rejects_leading_or_trailing_hyphen() {
+        for name in ["-", "-a", "a-", "-a-"] {
+            assert!(validate_name(name).is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn name_rejects_path_traversal_and_separators() {
+        let cases = [
+            "..",
+            ".",
+            "../x",
+            "x/..",
+            "a/b",
+            "a\\b",
+            "..\\x",
+            "/etc",
+            "a.b",
+            "a.localhost",
+            "x\0",
+            "%2e%2e",
+        ];
+        for name in cases {
+            assert!(validate_name(name).is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn name_rejects_uppercase_whitespace_and_special_chars() {
+        let cases = [
+            "App",
+            "A",
+            "a b",
+            " a",
+            "a ",
+            "a\n",
+            "a_b",
+            "a;b",
+            "a'b",
+            "a\"b",
+            "a`b",
+            "a$b",
+            "a{b",
+            "a}b",
+            "a#b",
+            "ä",
+            "straße",
+            "\u{0430}pp",
+            "\u{FF41}",
+        ];
+        for name in cases {
+            assert!(validate_name(name).is_err(), "{name:?}");
+        }
+    }
+
+    // ---- validate_project_type -----------------------------------------------
+
+    #[test]
+    fn project_type_accepts_known_types() {
+        for t in PROJECT_TYPES {
+            assert!(validate_project_type(t).is_ok(), "{t:?}");
+        }
+        assert!(validate_project_type("php").is_ok());
+        assert!(validate_project_type("static").is_ok());
+    }
+
+    #[test]
+    fn project_type_rejects_unknown_types() {
+        for t in [
+            "", "PHP", "Static", "php ", " php", "node", "../php", "php\n", "html",
+        ] {
+            assert!(validate_project_type(t).is_err(), "{t:?}");
+        }
+    }
+
+    // ---- normalize_php_version -----------------------------------------------
+
+    #[test]
+    fn php_requires_version() {
+        assert!(normalize_php_version("php", None).is_err());
+    }
+
+    #[test]
+    fn php_accepts_supported_versions() {
+        for v in crate::web::catalog::PHP_VERSIONS {
+            assert_eq!(
+                normalize_php_version("php", Some(v.to_string())),
+                Ok(Some(v.to_string()))
+            );
+        }
+    }
+
+    #[test]
+    fn php_rejects_unknown_versions() {
+        let cases = [
+            "",
+            "7.4",
+            "8",
+            "8.1",
+            "8.5",
+            "9.0",
+            "8.3.1",
+            " 8.3",
+            "8.3 ",
+            "8,3",
+            "83",
+            "latest",
+            "8.3-fpm",
+            "../x",
+            "../../etc/passwd",
+            "8.3/../x",
+            "8.3;rm",
+            "8.3\n",
+        ];
+        for v in cases {
+            assert!(
+                normalize_php_version("php", Some(v.to_string())).is_err(),
+                "{v:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn static_discards_version() {
+        assert_eq!(normalize_php_version("static", None), Ok(None));
+        assert_eq!(
+            normalize_php_version("static", Some("8.3".into())),
+            Ok(None)
+        );
+        assert_eq!(
+            normalize_php_version("static", Some("../x".into())),
+            Ok(None)
+        );
+    }
 }

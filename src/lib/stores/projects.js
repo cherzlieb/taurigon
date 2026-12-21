@@ -4,17 +4,19 @@
 import { writable, get } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
 
-export type Project = {
-  id: number;
-  name: string;
-  domain: string;
-  project_type: string;
-  php_version: string | null;
-  path: string;
-  created_at: string;
-};
+/**
+ * @typedef {object} Project
+ * @property {number} id
+ * @property {string} name
+ * @property {string} domain
+ * @property {string} project_type
+ * @property {string | null} php_version
+ * @property {string} path
+ * @property {string} created_at
+ */
 
-export const projects = writable<Project[]>([]);
+/** @type {import("svelte/store").Writable<Project[]>} */
+export const projects = writable([]);
 export const projectsLoading = writable(false);
 
 /** Lädt die Projektliste (Ladezustand nur bei Erstladung). */
@@ -22,7 +24,7 @@ export async function loadProjects() {
   const hasData = get(projects).length > 0;
   if (!hasData) projectsLoading.set(true);
   try {
-    projects.set(await invoke<Project[]>("cmd_list_projects"));
+    projects.set(/** @type {Project[]} */ (await invoke("cmd_list_projects")));
   } catch (e) {
     console.error("Projekte laden fehlgeschlagen:", e);
   } finally {
@@ -40,11 +42,16 @@ export async function ensureProjects() {
   }
 }
 
-/** Legt ein Projekt an, aktualisiert die Liste und lädt vHosts neu. */
+/**
+ * Legt ein Projekt an, aktualisiert die Liste und lädt vHosts neu.
+ * @param {string} name
+ * @param {string} projectType
+ * @param {string | null} phpVersion
+ */
 export async function createProject(
-  name: string,
-  projectType: string,
-  phpVersion: string | null,
+  name,
+  projectType,
+  phpVersion,
 ) {
   await invoke("cmd_create_project", {
     name,
@@ -60,8 +67,12 @@ export async function createProject(
   }
 }
 
-/** Löscht ein Projekt (mit Rückfrage zu den Dateien). */
-export async function deleteProject(id: number, name: string) {
+/**
+ * Löscht ein Projekt (mit Rückfrage zu den Dateien).
+ * @param {number} id
+ * @param {string} name
+ */
+export async function deleteProject(id, name) {
   const proceed = confirm(`Projekt "${name}" löschen?`);
   if (!proceed) return;
 
@@ -75,8 +86,12 @@ export async function deleteProject(id: number, name: string) {
   await loadProjects();
 }
 
-/** Öffnet ein Projekt im konfigurierten Editor. */
-export async function openInEditor(path: string, editorCommand: string) {
+/**
+ * Öffnet ein Projekt im konfigurierten Editor.
+ * @param {string} path
+ * @param {string} editorCommand
+ */
+export async function openInEditor(path, editorCommand) {
   try {
     await invoke("cmd_open_in_editor", { path, editorCommand });
   } catch (e) {
@@ -92,7 +107,7 @@ export const webBusy = writable(false);
 /** Fragt den Web-Status ab. */
 export async function loadWebStatus() {
   try {
-    webRunning.set(await invoke<boolean>("cmd_web_status"));
+    webRunning.set(/** @type {boolean} */ (await invoke("cmd_web_status")));
   } catch (e) {
     console.error("Web-Status fehlgeschlagen:", e);
   }
@@ -124,14 +139,17 @@ export async function stopWeb() {
   }
 }
 
-/** Öffnet ein Projekt im Browser (startet Web bei Bedarf). */
-export async function openProject(domain: string) {
+/**
+ * Öffnet ein Projekt im Browser (startet Web bei Bedarf).
+ * @param {string} domain
+ */
+export async function openProject(domain) {
   try {
     // Sicherstellen, dass der Web-Stack läuft.
     if (!get(webRunning)) {
       await startWeb();
     }
-    const port = await invoke<number>("cmd_proxy_port");
+    const port = /** @type {number} */ (await invoke("cmd_proxy_port"));
     await invoke("cmd_open_url", { url: `http://${domain}:${port}` });
   } catch (e) {
     alert(`Projekt konnte nicht geöffnet werden:\n${e}`);

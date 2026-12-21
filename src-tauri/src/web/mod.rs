@@ -17,10 +17,14 @@ pub mod vhost;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use crate::engine::{ContainerEngine, ContainerSpec, ContainerState, EngineResult, RestartPolicy};
+use crate::engine::{
+    ContainerEngine, ContainerSpec, ContainerState, EngineError, EngineResult, RestartPolicy,
+};
 use crate::projects::model::Project;
+use crate::projects::{normalize_php_version, validate_name, validate_project_type};
 use catalog::{
-    php_container_name, php_image, PHP_VERSIONS, PROXY_HTTP_PORT, PROXY_IMAGE, PROXY_NAME,
+    is_supported_php_version, php_container_name, php_image, PHP_VERSIONS, PROXY_HTTP_PORT,
+    PROXY_IMAGE, PROXY_NAME,
 };
 
 /// Default-Server, der unbekannte Domains sauber ablehnt (statt auf den
@@ -80,7 +84,10 @@ impl<'a> WebManager<'a> {
         // 5. Bei bereits laufendem Proxy: Configs neu laden.
         if was_running {
             // Best effort – schlägt reload fehl, ist es nicht kritisch.
-            let _ = self.engine.exec(PROXY_NAME, &["nginx", "-s", "reload"]).await;
+            let _ = self
+                .engine
+                .exec(PROXY_NAME, &["nginx", "-s", "reload"])
+                .await;
         }
 
         Ok(())
@@ -118,7 +125,6 @@ impl<'a> WebManager<'a> {
         ))
     }
 
-
     /// Lädt die vHost-Konfiguration neu (ohne Container-Neustart).
     ///
     /// Schreibt alle vHosts neu, stellt benötigte PHP-FPM-Container sicher
@@ -152,11 +158,9 @@ impl<'a> WebManager<'a> {
     /// # Arguments
     /// * `name`     - Projektname (Dateiname der Config).
     /// * `projects` - Verbleibende Projekte (für den Reload).
-    pub async fn remove_vhost(
-        &self,
-        name: &str,
-        projects: &[Project],
-    ) -> EngineResult<()> {
+    pub async fn remove_vhost(&self, name: &str, projects: &[Project]) -> EngineResult<()> {
+        // Name landet im Dateipfad – nur gültige Projektnamen zulassen.
+        validate_name(name).map_err(EngineError::InvalidInput)?;
         let file = self.nginx_conf_dir.join(format!("{name}.conf"));
         if file.exists() {
             let _ = std::fs::remove_file(&file);
@@ -175,7 +179,6 @@ impl<'a> WebManager<'a> {
         let _ = projects;
         Ok(())
     }
-
 
     // ---- interne Helfer ----------------------------------------------------
 
@@ -246,6 +249,13 @@ impl<'a> WebManager<'a> {
         }
 
         for project in projects {
+            if !is_valid_project(project) {
+                log::warn!(
+                    "Projekt '{}' hat ungültige Daten, vHost wird übersprungen",
+                    project.name
+                );
+                continue;
+            }
             let config = vhost::generate(
                 &project.name,
                 &project.domain,
@@ -254,7 +264,10 @@ impl<'a> WebManager<'a> {
             );
             let file = self.nginx_conf_dir.join(format!("{}.conf", project.name));
             if let Err(e) = std::fs::write(&file, config) {
-                log::warn!("vHost für '{}' konnte nicht geschrieben werden: {e}", project.name);
+                log::warn!(
+                    "vHost für '{}' konnte nicht geschrieben werden: {e}",
+                    project.name
+                );
             }
         }
         Ok(())
@@ -262,16 +275,29 @@ impl<'a> WebManager<'a> {
 }
 
 /// Ermittelt die von PHP-Projekten benötigten PHP-Versionen (dedupliziert).
+///
+/// Nur unterstützte Versionen, da sie in Image- und Container-Namen landen.
 fn needed_php_versions(projects: &[Project]) -> Vec<String> {
     let mut set = HashSet::new();
     for p in projects {
         if p.project_type == "php" {
             if let Some(v) = &p.php_version {
-                set.insert(v.clone());
+                if is_supported_php_version(v) {
+                    set.insert(v.clone());
+                }
             }
         }
     }
     set.into_iter().collect()
+}
+
+/// Prüft die Projektdaten aus der DB erneut, bevor sie in Dateinamen und
+/// Nginx-Configs einfließen (Schutz gegen Altdaten von vor der Validierung).
+fn is_valid_project(p: &Project) -> bool {
+    validate_name(&p.name).is_ok()
+        && p.domain == format!("{}.localhost", p.name)
+        && validate_project_type(&p.project_type).is_ok()
+        && normalize_php_version(&p.project_type, p.php_version.clone()).is_ok()
 }
 
 /// Basisverzeichnis der Projektdateien.
@@ -286,4 +312,69 @@ fn default_nginx_conf_dir() -> PathBuf {
     dirs::data_dir()
         .map(|d| d.join("taurigon").join("nginx").join("conf.d"))
         .unwrap_or_else(|| PathBuf::from("./taurigon-data/nginx/conf.d"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(name: &str, project_type: &str, php_version: Option<&str>) -> Project {
+        Project {
+            id: 1,
+            name: name.into(),
+            domain: format!("{name}.localhost"),
+            project_type: project_type.into(),
+            php_version: php_version.map(String::from),
+            path: format!("/tmp/{name}"),
+            created_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn valid_projects_pass() {
+        assert!(is_valid_project(&project("shop", "php", Some("8.3"))));
+        assert!(is_valid_project(&project("site", "static", None)));
+    }
+
+    #[test]
+    fn invalid_names_are_rejected() {
+        for name in ["../x", "a/b", "A", "", "a.b", "-a"] {
+            assert!(
+                !is_valid_project(&project(name, "static", None)),
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mismatching_domain_is_rejected() {
+        let mut p = project("shop", "php", Some("8.3"));
+        p.domain = "evil.example.com".into();
+        assert!(!is_valid_project(&p));
+        p.domain = "shop.localhost; include /etc/passwd".into();
+        assert!(!is_valid_project(&p));
+    }
+
+    #[test]
+    fn invalid_type_or_php_version_is_rejected() {
+        assert!(!is_valid_project(&project("shop", "node", None)));
+        assert!(!is_valid_project(&project("shop", "php", None)));
+        assert!(!is_valid_project(&project("shop", "php", Some("7.4"))));
+        assert!(!is_valid_project(&project("shop", "php", Some("../x"))));
+    }
+
+    #[test]
+    fn needed_php_versions_filters_and_dedups() {
+        let projects = [
+            project("a", "php", Some("8.3")),
+            project("b", "php", Some("8.3")),
+            project("c", "php", Some("8.2")),
+            project("d", "php", Some("../evil")),
+            project("e", "php", None),
+            project("f", "static", Some("8.4")),
+        ];
+        let mut versions = needed_php_versions(&projects);
+        versions.sort();
+        assert_eq!(versions, ["8.2", "8.3"]);
+    }
 }

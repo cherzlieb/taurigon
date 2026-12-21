@@ -1,4 +1,4 @@
-<script lang="ts">
+<script>
   import { onMount } from "svelte";
   import { Play, Square, RotateCw, Trash2 } from "@lucide/svelte";
   import {

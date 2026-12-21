@@ -1,4 +1,4 @@
-<script lang="ts">
+<script>
   import { onMount } from "svelte";
   import { FolderGit2, Plus, CodeXml, Trash2, Globe, ChevronDown, ExternalLink, Power, SquareTerminal, X } from "@lucide/svelte";
   import {
@@ -20,11 +20,15 @@
   import Terminal from "#lib/components/Terminal.svelte";
 
   // Aktive Terminal-Session (null = kein Terminal offen).
-  let activeTerminal: { name: string; cwd: string; sessionId: string } | null =
-    null;
+  /** @type {{ name: string; cwd: string; sessionId: string } | null} */
+  let activeTerminal = null;
 
-  /** Öffnet ein Terminal für ein Projekt. */
-  function openTerminal(name: string, path: string) {
+  /**
+   * Öffnet ein Terminal für ein Projekt.
+   * @param {string} name
+   * @param {string} path
+   */
+  function openTerminal(name, path) {
     activeTerminal = {
       name,
       cwd: path,
@@ -39,10 +43,12 @@
 
   // Formular-State
   let name = "";
-  let projectType: "php" | "static" = "php";
+  /** @type {"php" | "static"} */
+  let projectType = "php";
   let phpVersion = "8.3";
   let creating = false;
-  let formError: string | null = null;
+  /** @type {string | null} */
+  let formError = null;
 
   const phpVersions = ["8.2", "8.3", "8.4"];
 
@@ -154,7 +160,7 @@
           bind:value={name}
           placeholder="myapp"
           class="h-10 w-full rounded-lg border border-gray-300 bg-white px-3
-                 text-sm outline-none transition focus:border-accent-500
+                 text-sm outline-hidden transition focus:border-accent-500
                  dark:border-gray-700 dark:bg-gray-800"
           on:keydown={(e) => e.key === "Enter" && handleCreate()}
         />
@@ -259,7 +265,7 @@
                 <Globe size={12} />
                 {project.domain}
                 <span
-                  class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
+                  class="rounded-sm bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
                 >
                   {project.project_type === "php"
                     ? `PHP ${project.php_version}`
@@ -328,7 +334,7 @@
           <span class="text-gray-500">— {activeTerminal.name}</span>
         </div>
         <button
-          class="rounded p-1 text-gray-400 transition hover:bg-gray-800
+          class="rounded-sm p-1 text-gray-400 transition hover:bg-gray-800
                  hover:text-gray-200"
           on:click={closeTerminal}
           title="Terminal schließen"
