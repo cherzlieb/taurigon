@@ -9,6 +9,134 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+### Hinzugefügt
+
+- **HTTPS via mkcert:** Pro Projekt ein lokal vertrauenswürdiges Zertifikat
+  für `<name>.localhost` (bewusst kein Wildcard – Browser lehnen
+  `*.localhost` ab). Abgelegt unter `~/.local/share/taurigon/certs/` als
+  `<name>.crt.pem` und `<name>.key.pem` (Ordner `0700`, Schlüssel `0600`).
+  Beim Anlegen eines Projekts wird das Zertifikat automatisch erzeugt, wenn
+  mkcert vorhanden und die CA installiert ist; sonst lässt sich HTTPS auf
+  der Projekte-Seite pro Projekt ein- und ausschalten. Beim Deaktivieren und
+  beim Löschen des Projekts werden die Dateien entfernt
+- Neuer Bereich „HTTPS / SSL“ in den Einstellungen: zeigt, ob mkcert
+  gefunden wurde (Suche im `PATH`, Aufruf ohne Shell) und ob die lokale CA
+  installiert ist. „CA installieren“ öffnet einen Tab im Terminal-Dock und
+  führt dort `mkcert -install` aus (eine sudo-Abfrage ist dort sichtbar).
+  Fehlt mkcert, stehen Installationsbefehle für Debian/Ubuntu, Fedora und
+  Arch zum Kopieren bereit
+- **Windows-Zertifikatsspeicher unter WSL:** Läuft Taurigon unter WSL, steht
+  der Browser meist unter Windows, und `mkcert -install` erreicht nur die
+  Linux-Trust-Stores. Unter „HTTPS / SSL“ gibt es dann den Unterabschnitt
+  „Windows-Zertifikatsspeicher“ mit Status, dem SHA-1-Thumbprint der CA und
+  dem Button „CA in Windows eintragen“ (`ssl/windows_ca.rs`)
+- Neuer Command `cmd_install_windows_ca()` → SSL-Status: führt
+  `certutil.exe -user -addstore Root <Pfad>` direkt per Argumentliste aus –
+  ohne Shell, ohne Terminal-Dock, mit 120 s Timeout (Store des
+  Windows-Benutzers, keine Admin-Rechte). Windows zeigt dabei einen
+  Bestätigungsdialog; den Thumbprint dort mit dem in Taurigon angezeigten
+  vergleichen und mit „Ja“ bestätigen, danach den Browser komplett neu
+  starten
+- `cmd_ssl_status({ refresh? })` liefert zusätzlich `is_wsl`,
+  `windows_ca_command` (nur noch Anzeigetext zum manuellen Kopieren),
+  `windows_ca_installed` (`true`/`false`, `null` = nicht prüfbar),
+  `windows_ca_blocked_reason` und `ca_thumbprint` (SHA-1, Großbuchstaben, in
+  Gruppen zu acht Zeichen wie im Windows-Dialog). Geprüft wird per
+  `certutil.exe -user -verifystore Root <SHA-1-Thumbprint>` (5 s Timeout);
+  das Ergebnis wird zwischengespeichert – „installiert“ dauerhaft, sonst
+  60 s. `refresh: true` („Status erneut prüfen“) und das Eintragen prüfen neu
+- Neues Modul `system/process.rs`: Hilfsprogramme (`wslpath`,
+  `certutil.exe`, `xdg-open`) ohne Shell und mit Timeout starten; Ausgaben
+  liest ein eigener Drain-Thread
+- **Skalierung per Schnellwahl:** In den Einstellungen unter „Fenster“ gibt es
+  Klein (100 %), Mittel (125 %), Groß (150 %) und „Eigene“. Unter „Eigene“
+  wird der Wert direkt in ganzen Prozent eingegeben (100–250 %); der
+  bisherige Schieberegler entfällt. `UI_SCALE_PRESETS` in
+  `src/lib/stores/preferences.js`
+- **HTTPS-Port des Proxys:** zusätzlicher Host-Port, Standard 8443 →
+  Container-Port 443, nur an `127.0.0.1` gebunden. Anpassbar auf der
+  Dienste-Seite in der Nginx-Proxy-Zeile (gleiche Prüfung wie die übrigen
+  Ports, Override-Schlüssel `proxy_https` in `port_overrides`)
+- Die Projekte-Seite zeigt bei Projekten mit HTTPS die `https://`-URL mit
+  dem HTTPS-Port und öffnet sie im Browser
+- Neue Commands `cmd_ssl_status`, `cmd_project_enable_https`,
+  `cmd_project_disable_https`, `cmd_proxy_https_port` und
+  `cmd_set_proxy_https_port`; Projekte enthalten das Feld `https` (ergibt
+  sich aus den vorhandenen Zertifikatsdateien)
+- `openTerminal(title, cwd, { command })` kann einen einmaligen Startbefehl
+  ins neue Terminal geben (nur eine Zeile aus druckbarem ASCII)
+- Frontend-Tests `ssl.test.js` und `ssl.invoke.test.js` (letzterer prüft die
+  Tauri-Aufrufe über einen Stub für `window.__TAURI_INTERNALS__.invoke`)
+
+### Geändert
+
+- Der Proxy-Container bindet den Zertifikatsordner read-only nach
+  `/etc/nginx/certs` ein (bei SELinux `:ro,Z`). Projekte mit Zertifikat
+  lauschen zusätzlich auf 443; HTTP bleibt ohne Weiterleitung erreichbar
+- Proxy-Container aus älteren Versionen ohne Port-443-Mapping werden beim
+  Start, Neustart, Reload und beim Ein-/Ausschalten von HTTPS automatisch neu
+  erzeugt (nur Container mit Label `taurigon=true`)
+- Die Skalierung der Oberfläche beträgt mindestens 100 % (vorher 50 %) und
+  ist nicht mehr an 25-%-Schritte gebunden; gespeicherte Werte unter 100 %
+  werden beim Laden auf 100 % angehoben
+
+### Sicherheit
+
+- Der Default-vHost lauscht auch auf 443 mit `ssl_reject_handshake on`:
+  Für unbekannte Domains bricht der TLS-Handshake ab, statt das Zertifikat
+  eines anderen Projekts auszuliefern
+- `cmd_open_url` öffnet nur noch lokale Projekt-URLs (Allowlist,
+  `validate_url` in `system/open.rs`): Schema `http`/`https`, Host
+  `localhost`, `*.localhost` oder `127.0.0.1`, optional Port 1–65535; Pfad,
+  Query und Fragment nur aus `[A-Za-z0-9._~/?#=&%-]`, `%` nur mit zwei
+  Hex-Ziffern; kein `@`. Geöffnet wird ohne Shell mit der URL als einzelnem
+  Argument
+- Die Windows-CA wird nicht mehr per Terminal-Dock eingetragen, sondern per
+  Argumentliste ohne Shell: Shells wie fish und tcsh werten `\\` bzw. `!`
+  auch in einfachen Anführungszeichen aus, ein Windows-Pfad hätte den Befehl
+  verfälschen können
+- `certutil.exe` wird über einen absoluten Pfad aufgerufen
+  (`wslpath -u 'C:\Windows\System32\certutil.exe'`, Fallback
+  `/mnt/c/Windows/System32/certutil.exe`), nicht über den `PATH`
+- Eingetragen wird die CA nur, wenn das CAROOT-Verzeichnis und `rootCA.pem`
+  dem eigenen Benutzer gehören und nicht für Gruppe oder andere beschreibbar
+  sind; sonst nennt `windows_ca_blocked_reason` den Grund und der Button
+  entfällt. CAROOT wird vor dem Aufruf von `wslpath` kanonisiert
+
+### Behoben
+
+- **„Öffnen“ und „Ordner öffnen“:** Fehler wurden vorher still verschluckt –
+  der Klick tat dann einfach nichts. Beide laufen jetzt über `xdg-open`
+  (`system/open.rs`), das unter WSL selbst an Windows weiterreicht
+  (Standardbrowser bzw. Explorer). Taurigon wartet bis zu 5 Sekunden auf
+  dessen Exit-Status; ein Fehler erscheint als verständliche Meldung (z. B.
+  „Kein Browser gefunden – … oder die Umgebungsvariable BROWSER setzen.“).
+  Läuft `xdg-open` nach 5 Sekunden noch, gilt das als Erfolg. stderr liest
+  ein eigener Drain-Thread (`system/process.rs`): Das Öffnen hängt nicht an
+  einem Browser, der stderr erbt, und es gibt kein SIGPIPE
+- Ist unter WSL das Starten von Windows-Programmen ausgefallen (binfmt-
+  Eintrag `WSLInterop` bzw. `WSLInterop-late` fehlt oder „Exec format
+  error“), nennt die Meldung die Abhilfe: `sudo systemctl restart
+  systemd-binfmt` oder in Windows `wsl --shutdown`
+- Doppelt vergebene Ports (z. B. ein alter Override auf 8443, der nun mit
+  dem HTTPS-Port kollidiert) werden vor dem Start mit verständlicher Meldung
+  abgelehnt (`EffectivePorts::ensure_no_conflict`), statt still umbelegt zu
+  werden oder an der Engine zu scheitern
+
+### Hinweis
+
+„CA installiert“ bedeutet nur, dass `rootCA.pem` im Verzeichnis von
+`mkcert -CAROOT` liegt. Ob die CA wirklich im System- oder Browser-Trust-Store
+eingetragen ist, prüft Taurigon nicht. Zeigt der Browser trotz „Bereit“ eine
+Warnung, `mkcert -install` erneut ausführen. Ausnahme WSL: Dort prüft
+Taurigon zusätzlich den Windows-Zertifikatsspeicher des Benutzers per
+`certutil.exe`; warnt der Browser trotz „In Windows eingetragen“, ihn
+vollständig neu starten (alle Fenster schließen).
+
+Wer `rootCA-key.pem` (im CAROOT) lesen kann, kann Zertifikate ausstellen,
+denen jeder Browser mit dieser CA vertraut – unter WSL nach dem Eintragen
+auch die Windows-Browser. Die Datei deshalb nie teilen.
+
 ---
 
 ## [0.4.0] – 2026-12-21

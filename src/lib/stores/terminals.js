@@ -11,7 +11,23 @@ import { writable, get } from "svelte/store";
  * @property {string} id Session-ID (auch im Backend verwendet).
  * @property {string} title Anzeigename im Tab.
  * @property {string} cwd Startverzeichnis ("" = Home).
+ * @property {string} [command] Startbefehl, der nach dem Öffnen einmal in
+ *   die Shell getippt wird (z. B. „mkcert -install“); leer = keiner.
  */
+
+/**
+ * Macht aus einem Startbefehl die Eingabe für die Shell (Befehl + Enter).
+ * Erlaubt sind nur druckbare ASCII-Zeichen (Allowlist): Zeilenumbrüche,
+ * Steuerzeichen (z. B. Strg+C, Escape-Sequenzen) und Nicht-ASCII werden
+ * abgelehnt, damit nichts ungewollt mitläuft.
+ * @param {string | undefined | null} command
+ * @returns {string} "" = nichts senden.
+ */
+export function startupInput(command) {
+  const text = (command ?? "").trim();
+  if (!/^[\x20-\x7e]+$/.test(text)) return "";
+  return `${text}\r`;
+}
 
 /**
  * Hängt eine Sitzung an und wählt sie aus. Doppelte Titel werden
@@ -71,11 +87,16 @@ export const terminalHeight = writable(320);
  * Öffnet ein neues Terminal und klappt das Dock auf.
  * @param {string} title Anzeigename (z. B. Projektname).
  * @param {string} [cwd] Startverzeichnis; leer = Home.
+ * @param {{ command?: string }} [options] `command` wird nach dem Start der
+ *   Shell einmal ausgeführt (sichtbar, der Nutzer kann z. B. sudo bestätigen).
  * @returns {string} Die neue Session-ID.
  */
-export function openTerminal(title, cwd = "") {
+export function openTerminal(title, cwd = "", { command = "" } = {}) {
   const id = crypto.randomUUID();
-  const next = addSession(get(terminalSessions), { id, title, cwd });
+  /** @type {TerminalSession} */
+  const session = { id, title, cwd };
+  if (command) session.command = command;
+  const next = addSession(get(terminalSessions), session);
   terminalSessions.set(next.sessions);
   activeTerminalId.set(next.activeId);
   terminalCollapsed.set(false);

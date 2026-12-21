@@ -14,6 +14,7 @@ import {
   webBusy,
   loadWebStatus,
   loadProxyPort,
+  loadProxyHttpsPort,
 } from "#lib/stores/projects";
 
 /**
@@ -238,6 +239,7 @@ export async function refreshAll() {
     loadWebComponents(),
     loadWebStatus(),
     loadProxyPort(),
+    loadProxyHttpsPort(),
   ]);
 }
 
@@ -386,6 +388,29 @@ export async function setProxyPort(port) {
     return null;
   } catch (e) {
     console.error("Proxy-Port ändern fehlgeschlagen:", e);
+    return portErrorText(e);
+  } finally {
+    await refreshAll();
+    proxyPortSaving.set(false);
+  }
+}
+
+/**
+ * Ändert den HTTPS-Port des Nginx-Proxys (Port-Schlüssel `proxy_https`).
+ * Nutzt dieselbe Sperre wie der HTTP-Port, da beides den Proxy-Container
+ * neu erstellt.
+ * @param {number} port
+ * @returns {Promise<string | null>} `null` bei Erfolg, sonst die Fehlermeldung.
+ */
+export async function setProxyHttpsPort(port) {
+  if (get(portChangeBusy)) return PORT_CHANGE_RUNNING;
+  if (get(webBusy) || get(webComponentBusy).proxy) return ENTRY_BUSY;
+  proxyPortSaving.set(true);
+  try {
+    await invoke("cmd_set_proxy_https_port", { port });
+    return null;
+  } catch (e) {
+    console.error("HTTPS-Port ändern fehlgeschlagen:", e);
     return portErrorText(e);
   } finally {
     await refreshAll();

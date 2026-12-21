@@ -32,6 +32,7 @@
     webComponentsLoading,
     loadWebComponents,
     setProxyPort,
+    setProxyHttpsPort,
     removeWebComponent,
     webComponentAction,
   } from "#lib/stores/services";
@@ -39,8 +40,10 @@
     webRunning,
     webBusy,
     proxyPort,
+    proxyHttpsPort,
     loadWebStatus,
     loadProxyPort,
+    loadProxyHttpsPort,
     startWeb,
     stopWeb,
   } from "#lib/stores/projects";
@@ -49,6 +52,7 @@
     connectionString,
     SERVICE_HOST,
   } from "#lib/stores/credentials";
+  import { DEFAULT_HTTPS_PORT } from "#lib/stores/ssl";
   import PortEditor from "#lib/components/PortEditor.svelte";
   import StatusBadge from "#lib/components/StatusBadge.svelte";
   import CopyButton from "#lib/components/CopyButton.svelte";
@@ -100,6 +104,15 @@
   }
 
   /**
+   * HTTPS-Port beim Proxy (Standard, solange das Backend ihn nicht liefert).
+   * @param {import("#lib/stores/services").WebComponent} comp
+   * @param {number | null} known
+   */
+  function httpsPortOf(comp, known) {
+    return comp.id === "proxy" ? (known ?? DEFAULT_HTTPS_PORT) : null;
+  }
+
+  /**
    * Sind Aktionen für eine Web-Komponente gesperrt?
    * @param {string} id
    * @param {boolean} stackBusy
@@ -115,6 +128,7 @@
     loadWebComponents();
     loadWebStatus();
     loadProxyPort();
+    loadProxyHttpsPort();
   });
 </script>
 
@@ -364,6 +378,8 @@
           <WebComponentRow
             {comp}
             port={portOf(comp, $proxyPort)}
+            httpsPort={httpsPortOf(comp, $proxyHttpsPort)}
+            onSaveHttps={setProxyHttpsPort}
             busy={$webComponentBusy[comp.id] ?? false}
             locked={isLocked(comp.id, $webBusy, $proxyPortSaving)}
             portLocked={$portChangeBusy}

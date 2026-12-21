@@ -17,6 +17,23 @@ pub const PROXY_IMAGE: &str = "docker.io/library/nginx:alpine";
 /// vom Nutzer geändert werden, siehe [`crate::ports::EffectivePorts`].
 pub const PROXY_HTTP_PORT: u16 = 8080;
 
+/// Standard-Host-Port des Proxys für HTTPS (Container-Port 443). Anpassbar
+/// wie [`PROXY_HTTP_PORT`] (Schlüssel `proxy_https`).
+pub const PROXY_HTTPS_PORT: u16 = 8443;
+
+/// Zielverzeichnis der mkcert-Zertifikate im Proxy-Container (read-only).
+pub const PROXY_CERTS_DIR: &str = "/etc/nginx/certs";
+
+/// Host-Ports des Proxys (HTTP und HTTPS), jeweils effektiv (Override oder
+/// Standard, siehe [`crate::ports::EffectivePorts::proxy_ports`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProxyPorts {
+    /// Host-Port für Container-Port 80.
+    pub http: u16,
+    /// Host-Port für Container-Port 443.
+    pub https: u16,
+}
+
 /// Eine unterstützte PHP-Version mit Ende des Security-Supports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhpVersionInfo {

@@ -29,8 +29,34 @@ pub(crate) fn filter_windows_mounts(path: &OsStr, keep: impl Fn(&Path) -> bool) 
     std::env::join_paths(kept).unwrap_or_else(|_| path.to_os_string())
 }
 
+/// Sucht ein ausführbares Programm in einer `PATH`-Liste.
+///
+/// Windows-Einträge unter `/mnt` (WSL) werden übersprungen – dort liegen
+/// keine nutzbaren Linux-Programme, und die Suche wäre langsam. Relative
+/// Einträge (z. B. `.`) werden ignoriert.
+pub(crate) fn find_in_path(path: &OsStr, program: &str) -> Option<PathBuf> {
+    let cleaned = filter_windows_mounts(path, |_| false);
+    std::env::split_paths(&cleaned)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(program))
+        .find(|candidate| is_executable(candidate))
+}
+
+/// Sucht ein Programm im `PATH` des App-Prozesses (siehe [`find_in_path`]).
+pub(crate) fn find_program(program: &str) -> Option<PathBuf> {
+    find_in_path(&std::env::var_os("PATH")?, program)
+}
+
+/// Datei existiert und ist ausführbar.
+pub(crate) fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
 /// Läuft die App unter WSL?
-fn is_wsl() -> bool {
+pub(crate) fn is_wsl() -> bool {
     std::env::var_os("WSL_DISTRO_NAME").is_some()
         || std::env::var_os("WSL_INTEROP").is_some()
         || Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists()

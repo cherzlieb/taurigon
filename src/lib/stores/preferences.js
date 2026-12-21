@@ -221,19 +221,60 @@ export function resolveWindowSize(preset, customWidth, customHeight) {
 
 // ---- Skalierung ------------------------------------------------------------
 
-/** Skalierung der gesamten Oberfläche in Prozent: 50–250 in 25er-Schritten. */
-export const UI_SCALE = { min: 50, max: 250, step: 25, default: 100 };
+/** Skalierung der gesamten Oberfläche in ganzen Prozent: 100–250. */
+export const UI_SCALE = { min: 100, max: 250, default: 100 };
+
+/** Schnellwahl der Skalierung; „Eigene“ erlaubt die freie Eingabe. */
+export const UI_SCALE_PRESETS = [
+  { id: "small", label: "Klein", value: 100 },
+  { id: "medium", label: "Mittel", value: 125 },
+  { id: "large", label: "Groß", value: 150 },
+];
+
+/** Auswahl-ID für eine freie Skalierung über den Regler. */
+export const CUSTOM_SCALE = "custom";
 
 /**
- * Gültige Skalierung aus gespeichertem Wert: auf den nächsten 25er-Schritt
- * gerundet und auf 50–250 begrenzt; ungültig → 100.
+ * Gültige Skalierung aus gespeichertem Wert: auf ganze Prozent gerundet und
+ * auf 100–250 begrenzt (ältere Werte wie 50/75 → 100); ungültig → 100.
  * @param {unknown} raw
  * @returns {number}
  */
 export function parseUiScale(raw) {
-  if (raw === null || raw === undefined || raw === "") return UI_SCALE.default;
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return UI_SCALE.default;
-  const stepped = Math.round(n / UI_SCALE.step) * UI_SCALE.step;
-  return Math.min(UI_SCALE.max, Math.max(UI_SCALE.min, stepped));
+  return clampInt(raw, UI_SCALE.min, UI_SCALE.max, UI_SCALE.default);
+}
+
+/**
+ * @typedef {{ ok: true, value: number } | { ok: false, error: string }} UiScaleInputResult
+ */
+
+/**
+ * Prüft eine Eingabe im Feld „Eigene“ (Text oder Zahl aus einem Zahlenfeld).
+ * Anders als `parseUiScale` wird nicht geklemmt: Ungültiges wird gemeldet
+ * und nicht gespeichert.
+ * @param {unknown} raw
+ * @returns {UiScaleInputResult}
+ */
+export function parseUiScaleInput(raw) {
+  const text = raw === null || raw === undefined ? "" : String(raw).trim();
+  if (!/^\d+$/.test(text)) {
+    return { ok: false, error: "Bitte eine ganze Zahl eingeben." };
+  }
+  const value = Number(text);
+  if (value < UI_SCALE.min || value > UI_SCALE.max) {
+    return {
+      ok: false,
+      error: `Die Skalierung muss zwischen ${UI_SCALE.min} und ${UI_SCALE.max} % liegen.`,
+    };
+  }
+  return { ok: true, value };
+}
+
+/**
+ * Schnellwahl-ID zu einer Skalierung: die passende Vorgabe oder „custom“.
+ * @param {number} percent
+ * @returns {string}
+ */
+export function uiScalePreset(percent) {
+  return UI_SCALE_PRESETS.find((p) => p.value === percent)?.id ?? CUSTOM_SCALE;
 }

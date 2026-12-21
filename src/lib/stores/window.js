@@ -76,7 +76,7 @@ export async function applyWindowMode(mode, width, height) {
 
 /**
  * Skaliert die gesamte Oberfläche (Webview-Zoom).
- * @param {number} percent 50–250
+ * @param {number} percent 100–250
  */
 export async function applyUiScale(percent) {
   if (applied.scale === percent) return;

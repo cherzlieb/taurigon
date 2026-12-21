@@ -46,14 +46,20 @@ eine aufgeräumte grafische Oberfläche.
 - **Web-Stack** – Nginx-Reverse-Proxy für `.localhost`-Domains (Standard-Port
   8080, anpassbar), geteilte PHP-FPM-Container (8.2 bis 8.6, Standard 8.5; 8.2 als veraltet markiert); auf der
   Dienste-Seite mit Status, Start/Stopp und Entfernen einzelner Komponenten
+- **HTTPS via mkcert** – lokal vertrauenswürdiges Zertifikat pro Projekt,
+  HTTPS-Port des Proxys Standard 8443 (anpassbar); die lokale CA lässt sich
+  aus den Einstellungen heraus im Terminal-Dock installieren; unter WSL
+  trägt Taurigon sie per Klick zusätzlich in den Windows-Zertifikatsspeicher
+  ein
 - **Datenbank-Wizard** – Datenbanken und Benutzer in MariaDB/PostgreSQL anlegen
-- **Integriertes Terminal** – Shell im Projektverzeichnis
+- **Integriertes Terminal** – Dock mit Tabs, Shell im Projektverzeichnis
+- **Einstellungen** – Projekt-Standards, Terminal, Fenster und Skalierung
+  (Klein 100 %, Mittel 125 %, Groß 150 % oder eigener Wert 100–250 %),
+  Engine-Wahl
 - **Moderne UI** – Dark/Light-Theme, wählbare Akzentfarben, Vektor-Icons
 
 ### 🚧 In Arbeit / Geplant
 
-- SSL-Zertifikate via mkcert
-- Terminal-Politur, erweiterte Einstellungen
 - Projekt-Templates (Laravel, WordPress)
 
 👉 Vollständige Planung in der [Roadmap](docs/ROADMAP.md).
@@ -83,10 +89,23 @@ Abhängigkeiten werden bewusst klein gehalten; die npm-Pakete sind in
 | **OS** | Arch / CachyOS / Fedora | Debian später |
 | **Container-Engine** | Podman (rootless) | Docker als Fallback |
 | **Podman-Setup** | rootless konfiguriert | `subuid`/`subgid` gesetzt |
+| **mkcert** (optional) | für HTTPS | z. B. `sudo pacman -S mkcert`, `sudo dnf install mkcert` oder `sudo apt install mkcert libnss3-tools`; danach einmal `mkcert -install` |
+| **xdg-utils** | für „Öffnen“ / „Ordner öffnen“ | stellt `xdg-open` bereit; unter WSL reicht es an den Windows-Standardbrowser bzw. Explorer weiter |
 
 > 💡 Podman wird empfohlen, da es standardmäßig rootless und damit sicherer
 > läuft. Docker funktioniert, benötigt aber meist die `docker`-Gruppe
 > (root-äquivalent).
+
+> 🪟 **Unter WSL:** Der Browser läuft meist unter Windows, `mkcert -install`
+> erreicht aber nur die Linux-Trust-Stores. Für HTTPS die CA zusätzlich unter
+> Einstellungen → „HTTPS / SSL“ → „CA in Windows eintragen“ in den
+> Windows-Zertifikatsspeicher des Benutzers übernehmen (keine Admin-Rechte).
+> Windows zeigt einen Bestätigungsdialog: den Thumbprint mit dem in Taurigon
+> angezeigten vergleichen, mit „Ja“ bestätigen und danach den Browser neu
+> starten. Der Button erscheint nur, wenn CAROOT und `rootCA.pem` dir gehören
+> und nicht für andere beschreibbar sind. Startet WSL
+> keine Windows-Programme mehr (Fehler „Exec format error“), hilft
+> `sudo systemctl restart systemd-binfmt` oder in Windows `wsl --shutdown`.
 
 Zum Bauen aus dem Quellcode zusätzlich:
 
@@ -129,7 +148,7 @@ Details, Code-Konventionen und Tests in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.m
 Taurigon ist ein Werkzeug für die **lokale Entwicklung**:
 
 - **Nur lokal erreichbar** – alle Container-Ports (Standard: MariaDB 8306,
-  PostgreSQL 8432, Redis 8379, Proxy 8080; auf der Dienste-Seite
+  PostgreSQL 8432, Redis 8379, Proxy 8080 bzw. 8443 für HTTPS; auf der Dienste-Seite
   anpassbar, 1024–65535) werden ausschließlich an `127.0.0.1` gebunden und
   sind aus dem Netzwerk nicht erreichbar. Sie antworten nur über
   IPv4-Loopback (`127.0.0.1`), nicht über `::1`.
@@ -142,7 +161,12 @@ Taurigon ist ein Werkzeug für die **lokale Entwicklung**:
   Taurigon nicht gedacht.
 - **Geprüfte Eingaben** – Projekt-, Datenbank- und Benutzernamen, Projekttyp
   und PHP-Version werden gegen Allowlists geprüft; Datenbank-Befehle laufen
-  ohne Shell.
+  ohne Shell. „Öffnen“ öffnet nur lokale Projekt-URLs (`localhost`,
+  `*.localhost`, `127.0.0.1`).
+- **mkcert-CA-Schlüssel schützen** – Wer `rootCA-key.pem` (im Ordner von
+  `mkcert -CAROOT`) lesen kann, kann Zertifikate ausstellen, denen alle
+  Browser mit dieser CA vertrauen – unter WSL auch die Windows-Browser. Die
+  Datei nie teilen.
 
 > ⚠️ **Upgrade-Hinweis:** Container, die mit einer älteren Version angelegt
 > wurden, sind noch an alle Netzwerk-Interfaces (`0.0.0.0`) gebunden. Sie müssen einmal entfernt und neu

@@ -1,6 +1,16 @@
 <script>
-  import { onMount } from "svelte";
-  import { Check, Sun, Moon, CodeXml, RotateCcw, TriangleAlert } from "@lucide/svelte";
+  import { onMount, tick } from "svelte";
+  import {
+    Check,
+    Sun,
+    Moon,
+    CodeXml,
+    RotateCcw,
+    RotateCw,
+    TriangleAlert,
+    ShieldCheck,
+    SquareTerminal,
+  } from "@lucide/svelte";
   import { theme } from "#lib/stores/theme";
   import { accent, ACCENT_COLORS } from "#lib/stores/accent";
   import {
@@ -30,7 +40,11 @@
     WINDOW_PRESETS,
     CUSTOM_SIZE,
     UI_SCALE,
+    UI_SCALE_PRESETS,
+    CUSTOM_SCALE,
     parseUiScale,
+    parseUiScaleInput,
+    uiScalePreset,
     parseWindowWidth,
     parseWindowHeight,
   } from "#lib/stores/preferences";
@@ -46,9 +60,26 @@
     setEnginePreference,
   } from "#lib/stores/system";
   import { refreshAll } from "#lib/stores/services";
+  import {
+    sslStatus,
+    sslLoading,
+    sslError,
+    loadSslStatus,
+    ensureSslStatus,
+    sslState,
+    SSL_STATE_LABELS,
+    MKCERT_INSTALL_COMMANDS,
+    CA_INSTALL_COMMAND,
+    windowsCaView,
+    WINDOWS_CA_LABELS,
+    windowsCaBusy,
+    installWindowsCa,
+  } from "#lib/stores/ssl";
+  import { openTerminal } from "#lib/stores/terminals";
   import { toast } from "#lib/stores/toast";
   import Select from "#lib/components/Select.svelte";
   import CopyButton from "#lib/components/CopyButton.svelte";
+  import StatusBadge from "#lib/components/StatusBadge.svelte";
 
   const projectTypeOptions = [
     { value: "php", label: "PHP" },
@@ -81,6 +112,46 @@
     { value: "", label: "Standard (empfohlen)" },
     ...phpVersionOptions($phpVersions),
   ];
+
+  // ---- HTTPS / SSL ----------------------------------------------------------
+
+  $: ssl = sslState($sslStatus);
+
+  /** Öffnet ein Terminal und führt dort `mkcert -install` aus. */
+  function installCa() {
+    openTerminal("mkcert", "", { command: CA_INSTALL_COMMAND });
+    toast.info(
+      "Die CA wird im Terminal installiert. Danach „Status erneut prüfen“ klicken.",
+    );
+  }
+
+  $: winCa = windowsCaView($sslStatus);
+
+  /** WindowsCaState → Zustand der StatusBadge (Farbe). */
+  const WIN_CA_BADGE = /** @type {const} */ ({
+    installed: "running",
+    missing: "stopped",
+    unknown: "not_found",
+  });
+  const WIN_CA_BADGE_LABELS = {
+    running: WINDOWS_CA_LABELS.installed,
+    stopped: WINDOWS_CA_LABELS.missing,
+    not_found: WINDOWS_CA_LABELS.unknown,
+  };
+
+  async function recheckSsl() {
+    await loadSslStatus({ refresh: true });
+    if ($sslError) return;
+    const state = sslState($sslStatus);
+    const win = windowsCaView($sslStatus);
+    if (state === "ready" && win.show && win.state === "missing") {
+      toast.info("Die CA ist in Linux installiert, aber noch nicht in Windows eingetragen.");
+    } else if (state === "ready") {
+      toast.success("HTTPS ist bereit.");
+    } else {
+      toast.info(`SSL-Status: ${SSL_STATE_LABELS[state]}`);
+    }
+  }
 
   // ---- Shells / Pfade / Engine -------------------------------------------
 
@@ -146,16 +217,60 @@
     toast.success(`Standardgröße: ${size.width} × ${size.height}`);
   }
 
-  // Skalierung: Anzeige folgt dem Schieberegler, gespeichert wird beim Loslassen
-  // (sonst würde sich der Regler beim Ziehen unter dem Mauszeiger verschieben).
+  // Skalierung: Schnellwahl oder freie Eingabe unter „Eigene“. Die Eingabe
+  // wird erst bei Enter/Verlassen des Felds übernommen (sonst würde bei jedem
+  // Tastendruck gezoomt). Ungültiges wird am Feld gemeldet, nicht geklemmt –
+  // wie beim Port-Editor sieht man so, warum sich nichts ändert.
+  /** @type {string | number | null} */
   let scaleDraft = $uiScale;
+  /** @type {string | null} */
+  let scaleError = null;
   $: scaleDraft = $uiScale;
 
-  /** @param {Event} e */
-  function commitScale(e) {
-    uiScale.set(
-      parseUiScale(/** @type {HTMLInputElement} */ (e.currentTarget).value),
+  // Schnellwahl: aktiv ist die Vorgabe mit genau diesem Wert, sonst „Eigene“.
+  // „Eigene“ lässt sich auch bei einem Vorgabewert öffnen, um das Feld zu zeigen.
+  let customScaleOpen = false;
+  $: scaleChoice = customScaleOpen ? CUSTOM_SCALE : uiScalePreset($uiScale);
+  $: customActive = scaleChoice === CUSTOM_SCALE;
+
+  /** @param {number} value */
+  function selectScalePreset(value) {
+    customScaleOpen = false;
+    scaleError = null;
+    uiScale.set(parseUiScale(value));
+  }
+
+  async function openCustomScale() {
+    customScaleOpen = true;
+    await tick();
+    const field = /** @type {HTMLInputElement | null} */ (
+      document.getElementById("ui-scale")
     );
+    field?.focus();
+    field?.select();
+  }
+
+  function commitScale() {
+    const result = parseUiScaleInput(scaleDraft);
+    if (!result.ok) {
+      scaleError = result.error;
+      return;
+    }
+    scaleError = null;
+    if (result.value !== $uiScale) uiScale.set(result.value);
+    scaleDraft = result.value;
+  }
+
+  /** @param {KeyboardEvent} e */
+  function onScaleKeydown(e) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commitScale();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      scaleDraft = $uiScale;
+      scaleError = null;
+    }
   }
 
   /** @param {Event} e */
@@ -167,6 +282,7 @@
 
   onMount(async () => {
     ensureSystemInfo();
+    ensureSslStatus();
     loadPhpVersions();
     [shells, paths, enginePref] = await Promise.all([
       fetchShells().catch(() => []),
@@ -335,6 +451,200 @@
     </div>
   </section>
 
+  <!-- HTTPS / SSL -->
+  <section class="mt-8" id="https" aria-labelledby="https-heading">
+    <h2
+      id="https-heading"
+      class="mb-3 text-sm font-semibold uppercase tracking-wide text-gray-500"
+    >
+      HTTPS / SSL
+    </h2>
+    <div
+      class="space-y-4 rounded-xl border border-gray-200 bg-white p-5
+             dark:border-gray-800 dark:bg-gray-900"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <p class="flex items-center gap-2 text-sm" role="status">
+          <span
+            class="h-2.5 w-2.5 shrink-0 rounded-full"
+            class:bg-status-running={ssl === "ready"}
+            class:bg-status-stopped={ssl === "missing"}
+            class:bg-amber-500={ssl === "no_ca"}
+            class:bg-status-unknown={ssl === "unknown"}
+            aria-hidden="true"
+          ></span>
+          <span class="font-medium">
+            {$sslLoading && !$sslStatus ? "Wird geprüft …" : SSL_STATE_LABELS[ssl]}
+          </span>
+          {#if $sslStatus?.mkcert_version}
+            <span class="text-xs text-gray-500">mkcert {$sslStatus.mkcert_version}</span>
+          {/if}
+        </p>
+        <button
+          class="flex items-center gap-1.5 rounded-lg bg-gray-200 px-3 py-2
+                 text-sm font-medium transition hover:bg-gray-300
+                 disabled:opacity-50 dark:bg-gray-800 dark:hover:bg-gray-700"
+          on:click={recheckSsl}
+          disabled={$sslLoading}
+        >
+          <RotateCw size={15} class={$sslLoading ? "animate-spin" : ""} />
+          Status erneut prüfen
+        </button>
+      </div>
+
+      {#if $sslError}
+        <p class="text-xs text-red-600 dark:text-red-400" role="alert">
+          Status konnte nicht geprüft werden: {$sslError}
+        </p>
+      {/if}
+
+      {#if ssl === "missing"}
+        <div class="space-y-2">
+          <p class="text-sm">
+            Für lokale HTTPS-Zertifikate wird <code>mkcert</code> benötigt.
+            Installiere es mit dem Paketmanager deiner Distribution:
+          </p>
+          <dl class="grid grid-cols-[9rem_1fr] items-center gap-x-4 gap-y-1.5 text-sm">
+            {#each MKCERT_INSTALL_COMMANDS as item (item.distro)}
+              <dt class="text-gray-500">{item.distro}</dt>
+              <dd class="flex min-w-0 items-center gap-1">
+                <code
+                  class="truncate rounded-sm bg-gray-100 px-1.5 py-0.5 text-xs
+                         dark:bg-gray-800"
+                >{item.command}</code>
+                <CopyButton
+                  value={item.command}
+                  label="Befehl für {item.distro}"
+                  size={12}
+                />
+              </dd>
+            {/each}
+          </dl>
+        </div>
+      {:else if ssl === "no_ca"}
+        <div class="space-y-2">
+          <p class="text-sm">
+            mkcert ist installiert, die lokale Zertifizierungsstelle (CA) aber
+            noch nicht im Trust-Store. Ohne sie zeigen Browser eine
+            Zertifikatswarnung.
+          </p>
+          <button
+            class="flex items-center gap-1.5 rounded-lg bg-accent-600 px-3 py-2
+                   text-sm font-medium text-white transition hover:bg-accent-500"
+            on:click={installCa}
+          >
+            <SquareTerminal size={15} /> CA installieren
+          </button>
+          <p class="text-xs text-gray-500">
+            Öffnet ein Terminal und führt <code>{CA_INSTALL_COMMAND}</code> aus.
+            Für den System-Trust-Store fragt das System ggf. nach deinem
+            Passwort (sudo). Danach „Status erneut prüfen“ klicken und den
+            Browser neu starten.
+          </p>
+        </div>
+      {:else if ssl === "ready"}
+        <p class="flex items-start gap-1.5 text-sm">
+          <ShieldCheck size={16} class="mt-0.5 shrink-0 text-status-running" aria-hidden="true" />
+          <span>
+            HTTPS kann pro Projekt auf der Seite
+            <a href="/projects" class="text-accent-600 underline hover:text-accent-500">Projekte</a>
+            aktiviert werden.
+          </span>
+        </p>
+      {/if}
+
+      {#if winCa.show}
+        <div
+          class="space-y-2 border-t border-gray-200 pt-4 dark:border-gray-800"
+          aria-labelledby="windows-ca-heading"
+          role="group"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 id="windows-ca-heading" class="text-sm font-medium">
+              Windows-Zertifikatsspeicher
+            </h3>
+            <StatusBadge state={WIN_CA_BADGE[winCa.state]} labels={WIN_CA_BADGE_LABELS} />
+          </div>
+          <p class="text-sm">
+            Taurigon läuft unter WSL, der Browser aber unter Windows. Damit er
+            den Zertifikaten vertraut, muss die CA zusätzlich im
+            Windows-Zertifikatsspeicher eingetragen sein.
+          </p>
+          {#if winCa.blockedReason}
+            <p
+              class="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-400"
+              role="note"
+            >
+              <TriangleAlert size={13} class="mt-0.5 shrink-0" aria-hidden="true" />
+              <span>{winCa.blockedReason}</span>
+            </p>
+          {:else if winCa.canInstall}
+            <button
+              class="flex items-center gap-1.5 rounded-lg bg-accent-600 px-3 py-2
+                     text-sm font-medium text-white transition hover:bg-accent-500
+                     disabled:cursor-wait disabled:opacity-60"
+              on:click={installWindowsCa}
+              disabled={$windowsCaBusy}
+              aria-busy={$windowsCaBusy}
+            >
+              {#if $windowsCaBusy}
+                <RotateCw size={15} class="animate-spin" aria-hidden="true" />
+                Warte auf Windows-Bestätigung …
+              {:else}
+                <ShieldCheck size={15} aria-hidden="true" /> CA in Windows eintragen
+              {/if}
+            </button>
+            <p class="text-xs text-gray-500" aria-live="polite">
+              Windows zeigt eine Sicherheitswarnung – mit „Ja“ bestätigen.
+              Danach den Browser komplett neu starten (alle Fenster schließen).
+            </p>
+          {/if}
+          {#if winCa.thumbprint}
+            <div class="text-xs">
+              <p class="flex min-w-0 items-center gap-1">
+                <span class="shrink-0 text-gray-500">Fingerabdruck der CA:</span>
+                <code class="truncate font-mono" title={winCa.thumbprint}>{winCa.thumbprint}</code>
+                <CopyButton value={winCa.thumbprint} label="Fingerabdruck" size={12} />
+              </p>
+              <p class="text-gray-500">
+                Vergleiche den Fingerabdruck mit dem Windows-Dialog.
+              </p>
+            </div>
+          {/if}
+          {#if winCa.command && winCa.state !== "installed"}
+            <p class="flex min-w-0 items-center gap-1 text-xs text-gray-500">
+              <span class="shrink-0">Manuell ausführen:</span>
+              <code
+                class="truncate rounded-sm bg-gray-100 px-1.5 py-0.5
+                       dark:bg-gray-800"
+                title={winCa.command}
+              >{winCa.command}</code>
+              <CopyButton value={winCa.command} label="Windows-CA-Befehl" size={12} />
+            </p>
+          {/if}
+        </div>
+      {/if}
+
+      {#if $sslStatus?.ca_root}
+        <dl class="grid grid-cols-[9rem_1fr] gap-x-4 text-sm">
+          <dt class="text-gray-500">CA-Ordner</dt>
+          <dd class="flex min-w-0 items-center gap-1">
+            <code class="truncate">{$sslStatus.ca_root}</code>
+            <CopyButton value={$sslStatus.ca_root} label="CA-Ordner" size={12} />
+          </dd>
+        </dl>
+      {/if}
+
+      <p class="text-xs text-gray-500">
+        Zertifikate werden lokal mit mkcert erstellt; der private Schlüssel der
+        CA verlässt deinen Rechner nicht. Den HTTPS-Port des Proxys (Standard
+        8443) änderst du unter
+        <a href="/services" class="text-accent-600 underline hover:text-accent-500">Dienste</a>
+        → Nginx-Proxy.
+      </p>
+    </div>
+  </section>
+
   <!-- Fenster -->
   <section class="mt-8">
     <h2 class="mb-3 text-sm font-semibold uppercase tracking-wide text-gray-500">
@@ -410,37 +720,99 @@
       </div>
 
       <div>
-        <label
-          for="ui-scale"
+        <div
+          id="ui-scale-label"
           class="mb-1 flex items-center justify-between text-xs font-medium text-gray-500"
         >
           <span>Skalierung der Oberfläche</span>
           <span class="text-sm font-semibold text-gray-900 dark:text-gray-100">
-            {scaleDraft} %
+            {$uiScale} %
           </span>
-        </label>
-        <input
-          id="ui-scale"
-          type="range"
-          min={UI_SCALE.min}
-          max={UI_SCALE.max}
-          step={UI_SCALE.step}
-          value={scaleDraft}
-          on:input={(e) => (scaleDraft = parseUiScale(e.currentTarget.value))}
-          on:change={commitScale}
-          class="w-full cursor-pointer accent-accent-600"
-        />
-        <div class="mt-1 flex justify-between text-xs text-gray-500">
-          <span>{UI_SCALE.min} %</span>
-          <span>100 %</span>
-          <span>{UI_SCALE.max} %</span>
         </div>
+        <div class="flex gap-2" role="group" aria-labelledby="ui-scale-label">
+          {#each UI_SCALE_PRESETS as preset (preset.id)}
+            {@const active = scaleChoice === preset.id}
+            <button
+              type="button"
+              class="flex-1 rounded-lg border px-3 py-2 text-sm font-medium transition"
+              class:border-accent-600={active}
+              class:bg-accent-600={active}
+              class:text-white={active}
+              class:border-gray-200={!active}
+              class:dark:border-gray-700={!active}
+              class:hover:bg-gray-100={!active}
+              class:dark:hover:bg-gray-800={!active}
+              aria-pressed={active}
+              on:click={() => selectScalePreset(preset.value)}
+            >
+              {preset.label} <span class="text-xs opacity-75">({preset.value} %)</span>
+            </button>
+          {/each}
+          <button
+            type="button"
+            class="flex-1 rounded-lg border px-3 py-2 text-sm font-medium transition"
+            class:border-accent-600={customActive}
+            class:bg-accent-600={customActive}
+            class:text-white={customActive}
+            class:border-gray-200={!customActive}
+            class:dark:border-gray-700={!customActive}
+            class:hover:bg-gray-100={!customActive}
+            class:dark:hover:bg-gray-800={!customActive}
+            aria-pressed={customActive}
+            on:click={openCustomScale}
+          >
+            Eigene
+          </button>
+        </div>
+
+        {#if customActive}
+          <div class="mt-3">
+            <label for="ui-scale" class="mb-1 block text-xs font-medium text-gray-500">
+              Eigene Skalierung<span class="sr-only"> in Prozent</span>
+            </label>
+            <div class="flex items-center gap-2">
+              <input
+                id="ui-scale"
+                type="number"
+                inputmode="numeric"
+                min={UI_SCALE.min}
+                max={UI_SCALE.max}
+                step="1"
+                bind:value={scaleDraft}
+                aria-invalid={scaleError ? "true" : undefined}
+                aria-describedby={scaleError ? "ui-scale-error" : "ui-scale-hint"}
+                on:input={() => (scaleError = null)}
+                on:keydown={onScaleKeydown}
+                on:blur={commitScale}
+                class="h-10 w-28 rounded-lg border bg-white px-3 text-sm
+                       outline-hidden focus:border-accent-500 dark:bg-gray-800
+                       {scaleError
+                  ? 'border-status-stopped'
+                  : 'border-gray-300 dark:border-gray-700'}"
+              />
+              <span class="text-sm text-gray-500" aria-hidden="true">%</span>
+            </div>
+            {#if scaleError}
+              <p
+                id="ui-scale-error"
+                class="mt-1 text-xs text-red-600 dark:text-red-400"
+                role="alert"
+              >{scaleError}</p>
+            {:else}
+              <p id="ui-scale-hint" class="mt-1 text-xs text-gray-500">
+                Ganze Zahl von {UI_SCALE.min} bis {UI_SCALE.max} %. Enter
+                übernimmt, Esc stellt den alten Wert wieder her.
+              </p>
+            {/if}
+          </div>
+        {/if}
       </div>
 
       <p class="text-xs text-gray-500">
         Die Fenstergröße gilt im Modus „Fenster“ (mindestens {WINDOW_SIZE.minWidth}
         × {WINDOW_SIZE.minHeight}); eigene Werte gibst du unter „Benutzerdefiniert“
-        ein. Die Skalierung vergrößert oder verkleinert alle Elemente. Mit der
+        ein. Die Skalierung vergrößert oder verkleinert alle Elemente; unter
+        „Eigene“ gibst du einen Wert von {UI_SCALE.min} bis {UI_SCALE.max} % ein. Mit der
         eigenen Titelleiste bleiben auch im
         Vollbild die Schaltflächen zum Minimieren, Maximieren und Schließen
         sichtbar („Vollbild mit Rahmen“); mit der System-Titelleiste blendet das

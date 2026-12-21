@@ -29,6 +29,13 @@
    * @type {(port: number) => Promise<string | null>}
    */
   export let onSave;
+  /** HTTPS-Port des Proxys (`null` = nicht anzeigen). */
+  export let httpsPort = null;
+  /**
+   * Speichert einen neuen HTTPS-Port (nur Proxy).
+   * @type {(port: number) => Promise<string | null>}
+   */
+  export let onSaveHttps = async () => null;
 
   $: isRunning = comp.state === "running";
   $: notFound = comp.state === "not_found";
@@ -62,9 +69,20 @@
         <PortEditor
           id="port-web-{comp.id}"
           {port}
+          caption={httpsPort !== null ? "HTTP-Port" : "Port"}
           label={comp.name}
           disabled={busy || portLocked}
           {onSave}
+        />
+      {/if}
+      {#if httpsPort !== null}
+        <PortEditor
+          id="port-web-{comp.id}-https"
+          port={httpsPort}
+          caption="HTTPS-Port"
+          label="{comp.name} (HTTPS)"
+          disabled={busy || portLocked}
+          onSave={onSaveHttps}
         />
       {/if}
     </div>

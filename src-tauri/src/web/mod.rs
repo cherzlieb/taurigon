@@ -1,7 +1,7 @@
 //! # Web-Layer
 //!
 //! Der [`WebManager`] verwaltet die Web-Infrastruktur:
-//! - Nginx-Reverse-Proxy (Standard-Port 8080, änderbar)
+//! - Nginx-Reverse-Proxy (Standard-Ports 8080/HTTP und 8443/HTTPS, änderbar)
 //! - PHP-FPM-Container pro Version (geteilt)
 //! - vHost-Konfigurationen pro Projekt
 //!
@@ -28,8 +28,8 @@ use crate::projects::model::Project;
 use crate::projects::{normalize_php_version, validate_name, validate_project_type};
 use crate::services::state_to_str;
 use catalog::{
-    is_supported_php_version, php_container_name, php_image, WebComponent, PHP_VERSIONS,
-    PROXY_IMAGE, PROXY_NAME,
+    is_supported_php_version, php_container_name, php_image, ProxyPorts, WebComponent,
+    PHP_VERSIONS, PROXY_CERTS_DIR, PROXY_IMAGE, PROXY_NAME,
 };
 
 /// Status einer Web-Komponente (Proxy / PHP-FPM) – fürs Frontend.
@@ -41,8 +41,10 @@ pub struct WebComponentInfo {
     pub name: String,
     /// "running" | "stopped" | "not_found" (wie bei den Diensten).
     pub state: String,
-    /// Effektiver Host-Port – nur beim Proxy gesetzt.
+    /// Effektiver Host-Port (HTTP) – nur beim Proxy gesetzt.
     pub host_port: Option<u16>,
+    /// Effektiver HTTPS-Host-Port – nur beim Proxy gesetzt.
+    pub https_port: Option<u16>,
     /// Container-Image der Komponente.
     pub image: String,
     /// Anzahl Projekte, die die Komponente nutzen: beim Proxy alle Projekte,
@@ -52,11 +54,22 @@ pub struct WebComponentInfo {
 
 /// Default-Server, der unbekannte Domains sauber ablehnt (statt auf den
 /// ersten Projekt-vHost zurückzufallen).
+///
+/// Für HTTPS (Port 443) bricht `ssl_reject_handshake on` den TLS-Handshake
+/// unbekannter Domains ab (nginx ≥ 1.19.4). Dafür braucht dieser Server
+/// kein Zertifikat – Nginx startet also auch, wenn noch kein einziges
+/// Projekt-Zertifikat existiert.
 const DEFAULT_VHOST: &str = r#"server {
     listen 80 default_server;
     server_name _;
     return 404 "Taurigon: Keine Website fuer diese Domain.\n";
     default_type text/plain;
+}
+
+server {
+    listen 443 ssl default_server;
+    server_name _;
+    ssl_reject_handshake on;
 }
 "#;
 
@@ -67,6 +80,8 @@ pub struct WebManager<'a> {
     projects_root: PathBuf,
     /// Host-Verzeichnis für generierte Nginx-Configs.
     nginx_conf_dir: PathBuf,
+    /// Host-Verzeichnis der mkcert-Zertifikate (read-only im Proxy).
+    certs_dir: PathBuf,
 }
 
 impl<'a> WebManager<'a> {
@@ -76,6 +91,7 @@ impl<'a> WebManager<'a> {
             engine,
             projects_root: default_projects_root(),
             nginx_conf_dir: default_nginx_conf_dir(),
+            certs_dir: crate::ssl::default_certs_dir(),
         }
     }
 
@@ -84,9 +100,9 @@ impl<'a> WebManager<'a> {
     /// Idempotent: Bereits laufende Container werden nicht neu gestartet.
     ///
     /// # Arguments
-    /// * `projects`   - Alle Projekte (für vHosts und PHP-Versionen).
-    /// * `proxy_port` - Effektiver Host-Port des Proxys.
-    pub async fn start(&self, projects: &[Project], proxy_port: u16) -> EngineResult<()> {
+    /// * `projects`    - Alle Projekte (für vHosts und PHP-Versionen).
+    /// * `proxy_ports` - Effektive Host-Ports des Proxys (HTTP + HTTPS).
+    pub async fn start(&self, projects: &[Project], proxy_ports: ProxyPorts) -> EngineResult<()> {
         self.engine.ensure_network().await?;
 
         // 1. Config-Verzeichnis anlegen + vHosts schreiben.
@@ -106,7 +122,7 @@ impl<'a> WebManager<'a> {
         );
 
         // 4. Proxy sicherstellen.
-        self.ensure_proxy(proxy_port).await?;
+        self.ensure_proxy(proxy_ports).await?;
 
         // 5. Bei bereits laufendem Proxy: Configs neu laden.
         if was_running {
@@ -156,11 +172,11 @@ impl<'a> WebManager<'a> {
     /// vorhandene).
     ///
     /// # Arguments
-    /// * `proxy_port` - Effektiver Host-Port des Proxys (für die Anzeige).
-    /// * `projects`   - Alle Projekte (für die Nutzungs-Anzahl je Komponente).
+    /// * `proxy_ports` - Effektive Host-Ports des Proxys (für die Anzeige).
+    /// * `projects`    - Alle Projekte (für die Nutzungs-Anzahl je Komponente).
     pub async fn components(
         &self,
-        proxy_port: u16,
+        proxy_ports: ProxyPorts,
         projects: &[Project],
     ) -> EngineResult<Vec<WebComponentInfo>> {
         let mut result = Vec::new();
@@ -183,7 +199,8 @@ impl<'a> WebManager<'a> {
                 id: component.id(),
                 name: component.display_name(),
                 state: state_to_str(status.state).to_string(),
-                host_port: (component == WebComponent::Proxy).then_some(proxy_port),
+                host_port: (component == WebComponent::Proxy).then_some(proxy_ports.http),
+                https_port: (component == WebComponent::Proxy).then_some(proxy_ports.https),
                 image,
                 project_count,
             });
@@ -204,13 +221,13 @@ impl<'a> WebManager<'a> {
     /// Idempotent: Eine bereits laufende Komponente bleibt unberührt.
     ///
     /// # Arguments
-    /// * `projects`   - Alle Projekte.
-    /// * `proxy_port` - Effektiver Host-Port des Proxys.
+    /// * `projects`    - Alle Projekte.
+    /// * `proxy_ports` - Effektive Host-Ports des Proxys.
     pub async fn start_component(
         &self,
         component: WebComponent,
         projects: &[Project],
-        proxy_port: u16,
+        proxy_ports: ProxyPorts,
     ) -> EngineResult<()> {
         self.engine.ensure_network().await?;
         self.ensure_dirs();
@@ -221,7 +238,7 @@ impl<'a> WebManager<'a> {
                 // weil er den PHP-Container beim Start auflösen muss).
                 self.write_all_vhosts(projects, Some(&self.running_php_versions().await?))?;
                 let was_running = self.is_running().await?;
-                self.ensure_proxy(proxy_port).await?;
+                self.ensure_proxy(proxy_ports).await?;
                 if was_running {
                     self.reload_proxy_if_running().await;
                 }
@@ -229,7 +246,7 @@ impl<'a> WebManager<'a> {
             }
             WebComponent::Php(version) => {
                 self.ensure_php(version).await?;
-                self.sync_vhosts(projects).await
+                self.sync_vhosts(projects, proxy_ports).await
             }
         }
     }
@@ -239,12 +256,42 @@ impl<'a> WebManager<'a> {
     ///
     /// Nötig nach jedem Start/Stopp/Neustart eines einzelnen PHP-FPM, damit
     /// die Projekte auf die richtige Konfiguration (PHP oder 503) zeigen.
-    pub async fn sync_vhosts(&self, projects: &[Project]) -> EngineResult<()> {
+    ///
+    /// Läuft ein veralteter Proxy (ohne HTTPS-Mapping), wird er statt eines
+    /// Reloads neu erzeugt – sonst scheitert der Reload an vHosts, die auf
+    /// [`PROXY_CERTS_DIR`] zeigen. Fremde Container bleiben unberührt
+    /// (Fehler).
+    ///
+    /// # Arguments
+    /// * `projects`    - Alle Projekte.
+    /// * `proxy_ports` - Effektive Host-Ports (für ein Neuerzeugen).
+    pub async fn sync_vhosts(
+        &self,
+        projects: &[Project],
+        proxy_ports: ProxyPorts,
+    ) -> EngineResult<()> {
         self.ensure_dirs();
         let running = self.running_php_versions().await?;
         self.write_all_vhosts(projects, Some(&running))?;
-        self.reload_proxy_if_running().await;
+        if self.is_running().await? && !self.recreate_proxy_if_outdated(proxy_ports).await? {
+            self.reload_proxy_if_running().await;
+        }
         Ok(())
+    }
+
+    /// Erzeugt den **laufenden** Proxy neu, falls er veraltet ist (kein
+    /// HTTPS-Mapping). Prüft vorher das Taurigon-Label.
+    ///
+    /// # Returns
+    /// `true`, wenn neu erzeugt wurde (dann ist kein Reload mehr nötig).
+    async fn recreate_proxy_if_outdated(&self, proxy_ports: ProxyPorts) -> EngineResult<bool> {
+        ensure_managed(self.engine, PROXY_NAME).await?;
+        if !self.proxy_is_outdated().await? {
+            return Ok(false);
+        }
+        // ensure_proxy entfernt den alten Container und legt ihn neu an.
+        self.ensure_proxy(proxy_ports).await?;
+        Ok(true)
     }
 
     /// Versionen, deren PHP-FPM-Container gerade läuft.
@@ -269,10 +316,14 @@ impl<'a> WebManager<'a> {
     ///
     /// Wird ein PHP-FPM gestoppt, zeigen dessen Projekte danach eine
     /// 503-Seite (vHosts werden neu geschrieben, Nginx lädt neu).
+    ///
+    /// # Arguments
+    /// * `proxy_ports` - Effektive Host-Ports (siehe [`Self::sync_vhosts`]).
     pub async fn stop_component(
         &self,
         component: WebComponent,
         projects: &[Project],
+        proxy_ports: ProxyPorts,
     ) -> EngineResult<()> {
         let name = component.container_name();
         let state = self.engine.container_status(&name).await?.state;
@@ -283,7 +334,7 @@ impl<'a> WebManager<'a> {
         if state == ContainerState::Running {
             self.engine.stop_container(&name).await?;
             if matches!(component, WebComponent::Php(_)) {
-                self.sync_vhosts(projects).await?;
+                self.sync_vhosts(projects, proxy_ports).await?;
             }
         }
         Ok(())
@@ -295,15 +346,20 @@ impl<'a> WebManager<'a> {
         &self,
         component: WebComponent,
         projects: &[Project],
-        proxy_port: u16,
+        proxy_ports: ProxyPorts,
     ) -> EngineResult<()> {
         let name = component.container_name();
         let state = self.engine.container_status(&name).await?.state;
         if state != ContainerState::Running {
-            return self.start_component(component, projects, proxy_port).await;
+            return self.start_component(component, projects, proxy_ports).await;
         }
 
         ensure_managed(self.engine, &name).await?;
+        if component == WebComponent::Proxy && self.proxy_is_outdated().await? {
+            // Alter Proxy ohne HTTPS-Mapping: neu erzeugen statt neu starten.
+            self.remove_component(WebComponent::Proxy).await?;
+            return self.start_component(component, projects, proxy_ports).await;
+        }
         if component == WebComponent::Proxy {
             // Frische vHosts, falls sich seit dem letzten Start etwas geändert hat.
             self.ensure_dirs();
@@ -312,7 +368,7 @@ impl<'a> WebManager<'a> {
         self.engine.restart_container(&name).await?;
         if component != WebComponent::Proxy {
             // Die Container-IP kann sich geändert haben → Nginx neu laden.
-            self.sync_vhosts(projects).await?;
+            self.sync_vhosts(projects, proxy_ports).await?;
         }
         Ok(())
     }
@@ -356,9 +412,9 @@ impl<'a> WebManager<'a> {
         Ok(state == ContainerState::Running)
     }
 
-    /// Ändert den Host-Port des Proxys: Proxy-Container entfernen, Port
-    /// speichern, und – lief der Proxy vorher – die Web-Umgebung mit neuem
-    /// Port erneut starten.
+    /// Ändert einen Host-Port des Proxys (HTTP oder HTTPS): Proxy-Container
+    /// entfernen, Port speichern, und – lief der Proxy vorher – die
+    /// Web-Umgebung mit neuem Port erneut starten.
     ///
     /// Scheitert das Entfernen oder Speichern, bleibt der bisherige Port; ein
     /// vorher laufender Webserver wird dann (best effort) mit dem alten Port
@@ -369,8 +425,8 @@ impl<'a> WebManager<'a> {
     ///
     /// # Arguments
     /// * `projects` - Alle Projekte (für den Neustart).
-    /// * `old_port` - Bisheriger effektiver Proxy-Port.
-    /// * `new_port` - Neuer, geprüfter Proxy-Port.
+    /// * `old`      - Bisherige effektive Proxy-Ports.
+    /// * `new`      - Neue Proxy-Ports (genau ein Port geändert und geprüft).
     /// * `save`     - Speichert den Port-Override (synchron, kurz).
     ///
     /// # Errors
@@ -378,10 +434,16 @@ impl<'a> WebManager<'a> {
     pub async fn change_proxy_port(
         &self,
         projects: &[Project],
-        old_port: u16,
-        new_port: u16,
-        save: impl FnOnce(u16) -> Result<(), String>,
+        old: ProxyPorts,
+        new: ProxyPorts,
+        save: impl FnOnce(ProxyPorts) -> Result<(), String>,
     ) -> Result<(), String> {
+        // Für die Meldungen: der geänderte Port.
+        let (old_port, new_port, which) = if old.https != new.https && old.http == new.http {
+            (old.https, new.https, "HTTPS-Port")
+        } else {
+            (old.http, new.http, "Port")
+        };
         let state = self
             .engine
             .container_status(PROXY_NAME)
@@ -397,7 +459,7 @@ impl<'a> WebManager<'a> {
         let was_running = state == ContainerState::Running;
 
         let changed = match self.remove_component(WebComponent::Proxy).await {
-            Ok(_) => save(new_port),
+            Ok(_) => save(new),
             Err(e) => Err(e.to_string()),
         };
 
@@ -405,7 +467,7 @@ impl<'a> WebManager<'a> {
             let outcome = if !was_running {
                 format!("Der Port bleibt {old_port}.")
             } else {
-                match self.start(projects, old_port).await {
+                match self.start(projects, old).await {
                     Ok(()) => format!("Der Port bleibt {old_port}; der Webserver läuft wieder."),
                     Err(e2) => format!(
                         "Der Port bleibt {old_port}; der Webserver konnte nicht wieder \
@@ -414,12 +476,12 @@ impl<'a> WebManager<'a> {
                 }
             };
             return Err(format!(
-                "Der Port des Nginx-Proxys konnte nicht auf {new_port} geändert werden: {e}\n{outcome}"
+                "Der {which} des Nginx-Proxys konnte nicht auf {new_port} geändert werden: {e}\n{outcome}"
             ));
         }
 
         if was_running {
-            self.start(projects, new_port).await.map_err(|e| {
+            self.start(projects, new).await.map_err(|e| {
                 format!(
                     "Port {new_port} wurde gespeichert, aber der Webserver konnte nicht neu \
                      gestartet werden und ist jetzt gestoppt: {e}"
@@ -430,15 +492,39 @@ impl<'a> WebManager<'a> {
         Ok(())
     }
 
+    /// Übernimmt geänderte Zertifikate (HTTPS an/aus) in den Web-Stack.
+    ///
+    /// Läuft der Proxy, wird er wie bei [`Self::start_component`] behandelt:
+    /// vHosts passend zu den laufenden PHP-FPM schreiben, einen alten Proxy
+    /// ohne HTTPS-Mapping neu erzeugen und Nginx neu laden. Läuft er nicht,
+    /// werden nur die vHosts geschrieben.
+    ///
+    /// Der Aufrufer hält die Lebenszyklus-Sperre.
+    pub async fn apply_https_change(
+        &self,
+        projects: &[Project],
+        proxy_ports: ProxyPorts,
+    ) -> EngineResult<()> {
+        if self.is_running().await? {
+            self.start_component(WebComponent::Proxy, projects, proxy_ports)
+                .await
+        } else {
+            self.sync_vhosts(projects, proxy_ports).await
+        }
+    }
+
     /// Lädt die vHost-Konfiguration neu (ohne Container-Neustart).
     ///
     /// Schreibt alle vHosts neu, stellt benötigte PHP-FPM-Container sicher
     /// und führt `nginx -s reload` aus – aber **nur**, wenn der Proxy läuft.
     /// Läuft er nicht, passiert nichts (die Configs sind aber geschrieben).
+    /// Ein laufender, veralteter Proxy (ohne HTTPS-Mapping) wird statt des
+    /// Reloads neu erzeugt (Taurigon-Label wird geprüft).
     ///
     /// # Arguments
-    /// * `projects` - Aktuelle Projektliste.
-    pub async fn reload(&self, projects: &[Project]) -> EngineResult<()> {
+    /// * `projects`    - Aktuelle Projektliste.
+    /// * `proxy_ports` - Effektive Host-Ports (für ein Neuerzeugen).
+    pub async fn reload(&self, projects: &[Project], proxy_ports: ProxyPorts) -> EngineResult<()> {
         self.ensure_dirs();
         self.write_all_vhosts(projects, None)?;
 
@@ -452,6 +538,9 @@ impl<'a> WebManager<'a> {
             self.ensure_php(&version).await?;
         }
 
+        if self.recreate_proxy_if_outdated(proxy_ports).await? {
+            return Ok(());
+        }
         self.engine
             .exec(PROXY_NAME, &["nginx", "-s", "reload"])
             .await
@@ -515,24 +604,57 @@ impl<'a> WebManager<'a> {
         }
     }
 
-    /// Stellt den Nginx-Proxy sicher.
+    /// Container-Spezifikation des Nginx-Proxys.
     ///
     /// # Arguments
-    /// * `port` - Effektiver Host-Port des Proxys.
-    async fn ensure_proxy(&self, port: u16) -> EngineResult<()> {
+    /// * `ports` - Effektive Host-Ports (HTTP → 80, HTTPS → 443).
+    fn proxy_spec(&self, ports: ProxyPorts) -> ContainerSpec {
         let conf = self.nginx_conf_dir.to_string_lossy().to_string();
         let www = self.projects_root.to_string_lossy().to_string();
+        let certs = self.certs_dir.to_string_lossy().to_string();
 
-        let spec = ContainerSpec::new(PROXY_NAME, PROXY_IMAGE)
-            .with_port(port, 80)
+        ContainerSpec::new(PROXY_NAME, PROXY_IMAGE)
+            .with_port(ports.http, 80)
+            .with_port(ports.https, 443)
             // conf.d: nur der Proxy nutzt es → privat (:Z).
             .with_volume(conf, "/etc/nginx/conf.d", true)
+            // Zertifikate: nur der Proxy, nur lesend (:ro,Z).
+            .with_readonly_volume(certs, PROXY_CERTS_DIR)
             // Projektdateien: Proxy + PHP-FPM → geteilt (:z).
             .with_shared_volume(www, "/var/www")
-            .with_restart(RestartPolicy::UnlessStopped);
+            .with_restart(RestartPolicy::UnlessStopped)
+    }
 
-        self.ensure_running(&spec, &WebComponent::Proxy.display_name())
+    /// Stellt den Nginx-Proxy sicher. Ein vorhandener Proxy aus einer
+    /// älteren Version (ohne HTTPS-Mapping) wird vorher entfernt und neu
+    /// erzeugt – sonst fehlen Port 443 und der Zertifikats-Mount.
+    ///
+    /// # Arguments
+    /// * `ports` - Effektive Host-Ports des Proxys.
+    async fn ensure_proxy(&self, ports: ProxyPorts) -> EngineResult<()> {
+        let state = self.engine.container_status(PROXY_NAME).await?.state;
+        if state != ContainerState::NotFound {
+            // Fremde Container nie anfassen.
+            ensure_managed(self.engine, PROXY_NAME).await?;
+            if self.proxy_is_outdated().await? {
+                log::info!("Proxy ohne HTTPS-Mapping wird neu erzeugt");
+                self.remove_component(WebComponent::Proxy).await?;
+            }
+        }
+
+        self.ensure_running(&self.proxy_spec(ports), &WebComponent::Proxy.display_name())
             .await
+    }
+
+    /// Prüft, ob der **existierende** Proxy-Container Container-Port 443
+    /// nicht veröffentlicht (angelegt vor der HTTPS-Unterstützung). Kann die
+    /// Engine das nicht ermitteln, gilt er als aktuell.
+    async fn proxy_is_outdated(&self) -> EngineResult<bool> {
+        Ok(self
+            .engine
+            .published_container_ports(PROXY_NAME)
+            .await?
+            .is_some_and(|ports| !ports.contains(&443)))
     }
 
     /// Stellt einen PHP-FPM-Container für eine Version sicher.
@@ -559,6 +681,11 @@ impl<'a> WebManager<'a> {
         }
         if let Err(e) = std::fs::create_dir_all(&self.projects_root) {
             log::warn!("Projektverzeichnis konnte nicht angelegt werden: {e}");
+        }
+        // Muss vor dem Anlegen des Proxys existieren (Mount-Quelle).
+        // Enthält private Schlüssel → 0700.
+        if let Err(e) = crate::ssl::ensure_certs_dir(&self.certs_dir) {
+            log::warn!("Zertifikats-Verzeichnis konnte nicht angelegt werden: {e}");
         }
     }
 
@@ -595,13 +722,17 @@ impl<'a> WebManager<'a> {
                     .filter(|(running, version)| {
                         project.project_type == "php" && !running.contains(*version)
                     });
+            let ssl = crate::ssl::has_cert(&self.certs_dir, &project.name);
             let config = match php_down {
-                Some((_, version)) => vhost::generate_php_unavailable(&project.domain, version),
+                Some((_, version)) => {
+                    vhost::generate_php_unavailable(&project.name, &project.domain, version, ssl)
+                }
                 None => vhost::generate(
                     &project.name,
                     &project.domain,
                     &project.project_type,
                     project.php_version.as_deref(),
+                    ssl,
                 ),
             };
             let file = self.nginx_conf_dir.join(format!("{}.conf", project.name));
@@ -669,6 +800,7 @@ mod tests {
             php_version: php_version.map(String::from),
             path: format!("/tmp/{name}"),
             created_at: String::new(),
+            https: false,
         }
     }
 
@@ -739,6 +871,8 @@ mod tests {
         fail_remove: bool,
         /// Container ohne Taurigon-Label.
         unmanaged: Vec<String>,
+        /// Veröffentlichte Container-Ports je Container (fehlt = unbekannt).
+        published: Mutex<HashMap<String, Vec<u16>>>,
     }
 
     impl FakeEngine {
@@ -764,6 +898,12 @@ mod tests {
         fn calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
         }
+        fn set_published(&self, name: &str, ports: &[u16]) {
+            self.published
+                .lock()
+                .unwrap()
+                .insert(name.into(), ports.to_vec());
+        }
     }
 
     #[async_trait::async_trait]
@@ -774,8 +914,16 @@ mod tests {
         async fn ensure_network(&self) -> EngineResult<()> {
             Ok(())
         }
+        async fn published_container_ports(&self, name: &str) -> EngineResult<Option<Vec<u16>>> {
+            assert_ne!(self.state(name), ContainerState::NotFound, "{name}");
+            Ok(self.published.lock().unwrap().get(name).cloned())
+        }
         async fn run_container(&self, spec: &ContainerSpec) -> EngineResult<String> {
             self.log(format!("run {}", spec.name));
+            self.set_published(
+                &spec.name,
+                &spec.ports.iter().map(|p| p.container).collect::<Vec<_>>(),
+            );
             self.run_ports
                 .lock()
                 .unwrap()
@@ -839,6 +987,7 @@ mod tests {
             engine,
             projects_root: PathBuf::from("/tmp/taurigon-test/www"),
             nginx_conf_dir: PathBuf::from("/tmp/taurigon-test/conf.d"),
+            certs_dir: PathBuf::from("/tmp/taurigon-test/certs"),
         }
     }
 
@@ -854,11 +1003,26 @@ mod tests {
         occupy().1
     }
 
+    /// Proxy-Ports mit gegebenem HTTP-Port und freiem HTTPS-Port.
+    fn with_http(http: u16) -> ProxyPorts {
+        ProxyPorts {
+            http,
+            https: free_port(),
+        }
+    }
+
+    /// Zwei (sehr wahrscheinlich) freie Proxy-Ports.
+    fn free_ports() -> ProxyPorts {
+        let (_a, http) = occupy();
+        let (_b, https) = occupy();
+        ProxyPorts { http, https }
+    }
+
     #[tokio::test]
     async fn stopped_proxy_on_occupied_port_is_not_started() {
         let engine = FakeEngine::with(PROXY_NAME, ContainerState::Stopped);
         let (_guard, port) = occupy();
-        match manager(&engine).ensure_proxy(port).await {
+        match manager(&engine).ensure_proxy(with_http(port)).await {
             Err(EngineError::PortInUse(msg)) => {
                 assert!(msg.contains(&port.to_string()), "{msg}");
                 assert!(msg.contains("Nginx-Proxy"), "{msg}");
@@ -873,7 +1037,10 @@ mod tests {
     async fn missing_proxy_on_occupied_port_is_not_created() {
         let engine = FakeEngine::default();
         let (_guard, port) = occupy();
-        let err = manager(&engine).ensure_proxy(port).await.unwrap_err();
+        let err = manager(&engine)
+            .ensure_proxy(with_http(port))
+            .await
+            .unwrap_err();
         assert!(matches!(err, EngineError::PortInUse(_)), "{err:?}");
         assert!(engine.calls().is_empty(), "{:?}", engine.calls());
     }
@@ -884,17 +1051,213 @@ mod tests {
         // „Port belegt“ auslösen.
         let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
         let (_guard, port) = occupy();
-        manager(&engine).ensure_proxy(port).await.unwrap();
+        manager(&engine)
+            .ensure_proxy(with_http(port))
+            .await
+            .unwrap();
         assert!(engine.calls().is_empty(), "{:?}", engine.calls());
     }
 
     #[tokio::test]
     async fn new_proxy_is_created_with_effective_port() {
         let engine = FakeEngine::default();
-        let port = free_port();
-        assert_ne!(port, catalog::PROXY_HTTP_PORT);
-        manager(&engine).ensure_proxy(port).await.unwrap();
-        assert_eq!(*engine.run_ports.lock().unwrap(), [port]);
+        let ports = free_ports();
+        assert_ne!(ports.http, catalog::PROXY_HTTP_PORT);
+        manager(&engine).ensure_proxy(ports).await.unwrap();
+        assert_eq!(*engine.run_ports.lock().unwrap(), [ports.http, ports.https]);
+    }
+
+    #[test]
+    fn proxy_spec_publishes_https_and_mounts_certs_read_only() {
+        let engine = FakeEngine::default();
+        let spec = manager(&engine).proxy_spec(ProxyPorts {
+            http: 9080,
+            https: 9443,
+        });
+        let ports: Vec<_> = spec.ports.iter().map(|p| (p.host, p.container)).collect();
+        assert_eq!(ports, [(9080, 80), (9443, 443)]);
+        let certs = spec
+            .volumes
+            .iter()
+            .find(|v| v.target == PROXY_CERTS_DIR)
+            .expect("Zertifikats-Mount fehlt");
+        assert_eq!(certs.source, "/tmp/taurigon-test/certs");
+        assert!(certs.read_only && certs.selinux_relabel && !certs.shared);
+        assert_eq!(PROXY_CERTS_DIR, "/etc/nginx/certs");
+        // Nur der Zertifikats-Mount ist read-only.
+        assert_eq!(spec.volumes.iter().filter(|v| v.read_only).count(), 1);
+        // Bindung an 127.0.0.1 inkl. :ro,Z bei SELinux.
+        let args = crate::engine::build_run_args(&spec, true);
+        assert!(args.contains(&"127.0.0.1:9443:443".to_string()), "{args:?}");
+        assert!(
+            args.contains(&"/tmp/taurigon-test/certs:/etc/nginx/certs:ro,Z".to_string()),
+            "{args:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn outdated_running_proxy_is_recreated_with_https() {
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        engine.set_published(PROXY_NAME, &[80]);
+        let ports = free_ports();
+        manager(&engine).ensure_proxy(ports).await.unwrap();
+        assert_eq!(
+            engine.calls(),
+            [
+                format!("stop {PROXY_NAME}"),
+                format!("remove {PROXY_NAME}"),
+                format!("run {PROXY_NAME}")
+            ]
+        );
+        assert_eq!(*engine.run_ports.lock().unwrap(), [ports.http, ports.https]);
+    }
+
+    #[tokio::test]
+    async fn outdated_stopped_proxy_is_recreated_too() {
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Stopped);
+        engine.set_published(PROXY_NAME, &[80]);
+        manager(&engine).ensure_proxy(free_ports()).await.unwrap();
+        assert_eq!(
+            engine.calls(),
+            [format!("remove {PROXY_NAME}"), format!("run {PROXY_NAME}")]
+        );
+    }
+
+    #[tokio::test]
+    async fn current_proxy_with_https_is_left_alone() {
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        engine.set_published(PROXY_NAME, &[80, 443]);
+        manager(&engine).ensure_proxy(free_ports()).await.unwrap();
+        assert!(engine.calls().is_empty(), "{:?}", engine.calls());
+    }
+
+    #[tokio::test]
+    async fn outdated_foreign_proxy_is_not_removed() {
+        let mut engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        engine.unmanaged.push(PROXY_NAME.into());
+        engine.set_published(PROXY_NAME, &[80]);
+        let err = manager(&engine)
+            .ensure_proxy(free_ports())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::NotManaged(_)), "{err:?}");
+        assert!(engine.calls().is_empty(), "{:?}", engine.calls());
+    }
+
+    #[tokio::test]
+    async fn restart_of_outdated_proxy_recreates_it() {
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        engine.set_published(PROXY_NAME, &[80]);
+        let dir = TempDir::new("restart-outdated");
+        dir.manager(&engine)
+            .restart_component(WebComponent::Proxy, &[], free_ports())
+            .await
+            .unwrap();
+        let calls = engine.calls();
+        assert!(
+            !calls.contains(&format!("restart {PROXY_NAME}")),
+            "{calls:?}"
+        );
+        assert!(calls.contains(&format!("run {PROXY_NAME}")), "{calls:?}");
+    }
+
+    #[tokio::test]
+    async fn vhosts_get_https_only_with_cert_and_key() {
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        engine.set(&php_container_name("8.2"), ContainerState::Running);
+        let dir = TempDir::new("ssl-vhosts");
+        let certs = dir.0.join("certs");
+        std::fs::create_dir_all(&certs).unwrap();
+        std::fs::write(certs.join("shop.crt.pem"), "c").unwrap();
+        std::fs::write(certs.join("shop.key.pem"), "k").unwrap();
+        // Nur Zertifikat, kein Schlüssel → kein HTTPS.
+        std::fs::write(certs.join("half.crt.pem"), "c").unwrap();
+        std::fs::write(certs.join("down.crt.pem"), "c").unwrap();
+        std::fs::write(certs.join("down.key.pem"), "k").unwrap();
+        let projects = [
+            project("shop", "php", Some("8.2")),
+            project("half", "static", None),
+            project("site", "static", None),
+            project("down", "php", Some("8.6")),
+        ];
+
+        let m = dir.manager(&engine);
+        m.apply_https_change(&projects, free_ports()).await.unwrap();
+        let shop = dir.vhost("shop");
+        assert!(shop.contains("listen 443 ssl;"), "{shop}");
+        assert!(shop.contains("listen 80;"), "{shop}");
+        assert!(shop.contains("fastcgi_pass"), "{shop}");
+        assert!(!dir.vhost("half").contains("443"));
+        assert!(!dir.vhost("site").contains("443"));
+        // 503-Platzhalter bekommt HTTPS ebenfalls.
+        let down = dir.vhost("down");
+        assert!(
+            down.contains("return 503") && down.contains("listen 443 ssl;"),
+            "{down}"
+        );
+        // Proxy lief → Reload.
+        assert!(engine.calls().contains(&format!("exec {PROXY_NAME}")));
+
+        // Zertifikat weg → HTTPS-Zeilen verschwinden.
+        crate::ssl::remove_cert(&certs, "shop").unwrap();
+        m.apply_https_change(&projects, free_ports()).await.unwrap();
+        assert!(!dir.vhost("shop").contains("443"));
+    }
+
+    #[tokio::test]
+    async fn apply_https_change_without_proxy_only_writes_vhosts() {
+        let engine = FakeEngine::default();
+        let dir = TempDir::new("ssl-no-proxy");
+        dir.manager(&engine)
+            .apply_https_change(&[project("site", "static", None)], free_ports())
+            .await
+            .unwrap();
+        assert!(dir.vhost("site").contains("listen 80;"));
+        assert!(engine.calls().is_empty(), "{:?}", engine.calls());
+        assert_eq!(engine.state(PROXY_NAME), ContainerState::NotFound);
+    }
+
+    #[test]
+    fn default_vhost_rejects_unknown_https_without_certificate() {
+        // HTTP: 404 für unbekannte Domains (unverändert).
+        assert!(DEFAULT_VHOST.contains("listen 80 default_server;"));
+        // HTTPS: eigener Default-Server, damit unbekannte Domains nicht beim
+        // ersten Projekt mit Zertifikat landen.
+        let https = &DEFAULT_VHOST[DEFAULT_VHOST
+            .find("listen 443")
+            .expect("HTTPS-Default-Server fehlt")..];
+        assert!(
+            https.starts_with("listen 443 ssl default_server;"),
+            "{https}"
+        );
+        assert!(https.contains("ssl_reject_handshake on;"), "{https}");
+        // Kein Zertifikat nötig: Nginx muss auch ohne ein einziges
+        // Projekt-Zertifikat starten.
+        assert!(
+            !DEFAULT_VHOST.contains("ssl_certificate"),
+            "{DEFAULT_VHOST}"
+        );
+        assert!(!DEFAULT_VHOST.contains(PROXY_CERTS_DIR), "{DEFAULT_VHOST}");
+        // Genau ein Default-Server je Port, Klammern ausgeglichen.
+        assert_eq!(DEFAULT_VHOST.matches("default_server").count(), 2);
+        assert_eq!(
+            DEFAULT_VHOST.matches('{').count(),
+            DEFAULT_VHOST.matches('}').count()
+        );
+    }
+
+    #[tokio::test]
+    async fn default_vhost_is_written_without_any_certificate() {
+        let engine = FakeEngine::default();
+        let dir = TempDir::new("default-no-certs");
+        dir.manager(&engine)
+            .sync_vhosts(&[], free_ports())
+            .await
+            .unwrap();
+        let conf = std::fs::read_to_string(dir.0.join("conf.d").join("00-default.conf")).unwrap();
+        assert_eq!(conf, DEFAULT_VHOST);
+        // Zertifikats-Verzeichnis existiert (Mount-Quelle), ist aber leer.
+        assert_eq!(std::fs::read_dir(dir.0.join("certs")).unwrap().count(), 0);
     }
 
     #[tokio::test]
@@ -936,7 +1299,11 @@ mod tests {
             project("b", "php", Some("8.3")),
             project("c", "static", None),
         ];
-        let list = manager(&engine).components(9080, &projects).await.unwrap();
+        let ports = ProxyPorts {
+            http: 9080,
+            https: 9443,
+        };
+        let list = manager(&engine).components(ports, &projects).await.unwrap();
 
         // Proxy zählt alle Projekte, PHP-FPM nur PHP-Projekte der Version.
         let counts: Vec<_> = list.iter().map(|c| c.project_count).collect();
@@ -950,7 +1317,9 @@ mod tests {
         assert_eq!(states[..2], ["running", "stopped"]);
         assert!(states[2..].iter().all(|s| *s == "not_found"), "{states:?}");
         assert_eq!(list[0].host_port, Some(9080));
+        assert_eq!(list[0].https_port, Some(9443));
         assert!(list[1..].iter().all(|c| c.host_port.is_none()));
+        assert!(list[1..].iter().all(|c| c.https_port.is_none()));
     }
 
     // ---- Einzelne Komponenten starten/stoppen/neu starten ---------------------
@@ -960,7 +1329,7 @@ mod tests {
         let engine = FakeEngine::default();
         let php = php_container_name("8.3");
         manager(&engine)
-            .start_component(WebComponent::Php("8.3"), &[], free_port())
+            .start_component(WebComponent::Php("8.3"), &[], free_ports())
             .await
             .unwrap();
         assert_eq!(engine.state(&php), ContainerState::Running);
@@ -974,7 +1343,7 @@ mod tests {
         let php = php_container_name("8.4");
         engine.set(&php, ContainerState::Stopped);
         manager(&engine)
-            .start_component(WebComponent::Php("8.4"), &[], free_port())
+            .start_component(WebComponent::Php("8.4"), &[], free_ports())
             .await
             .unwrap();
         assert_eq!(
@@ -1001,6 +1370,7 @@ mod tests {
                 engine,
                 projects_root: self.0.join("www"),
                 nginx_conf_dir: self.0.join("conf.d"),
+                certs_dir: self.0.join("certs"),
             }
         }
 
@@ -1022,7 +1392,7 @@ mod tests {
         let dir = TempDir::new("proxy-only");
         let projects = [project("shop", "php", Some("8.2"))];
         dir.manager(&engine)
-            .start_component(WebComponent::Proxy, &projects, free_port())
+            .start_component(WebComponent::Proxy, &projects, free_ports())
             .await
             .unwrap();
 
@@ -1046,10 +1416,10 @@ mod tests {
         let dir = TempDir::new("php-up");
         let projects = [project("shop", "php", Some("8.2"))];
         let m = dir.manager(&engine);
-        m.sync_vhosts(&projects).await.unwrap();
+        m.sync_vhosts(&projects, free_ports()).await.unwrap();
         assert!(dir.vhost("shop").contains("return 503"));
 
-        m.start_component(WebComponent::Php("8.2"), &projects, free_port())
+        m.start_component(WebComponent::Php("8.2"), &projects, free_ports())
             .await
             .unwrap();
         let conf = dir.vhost("shop");
@@ -1072,10 +1442,10 @@ mod tests {
             project("site", "static", None),
         ];
         let m = dir.manager(&engine);
-        m.sync_vhosts(&projects).await.unwrap();
+        m.sync_vhosts(&projects, free_ports()).await.unwrap();
         assert!(dir.vhost("shop").contains("fastcgi_pass"));
 
-        m.stop_component(WebComponent::Php("8.2"), &projects)
+        m.stop_component(WebComponent::Php("8.2"), &projects, free_ports())
             .await
             .unwrap();
         assert!(dir.vhost("shop").contains("return 503"));
@@ -1088,11 +1458,15 @@ mod tests {
     async fn stop_component_stops_running_and_ignores_missing() {
         let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
         let m = manager(&engine);
-        m.stop_component(WebComponent::Proxy, &[]).await.unwrap();
+        m.stop_component(WebComponent::Proxy, &[], free_ports())
+            .await
+            .unwrap();
         assert_eq!(engine.calls(), [format!("stop {PROXY_NAME}")]);
         // Bereits gestoppt oder nicht vorhanden: nichts zu tun.
-        m.stop_component(WebComponent::Proxy, &[]).await.unwrap();
-        m.stop_component(WebComponent::Php("8.3"), &[])
+        m.stop_component(WebComponent::Proxy, &[], free_ports())
+            .await
+            .unwrap();
+        m.stop_component(WebComponent::Php("8.3"), &[], free_ports())
             .await
             .unwrap();
         assert_eq!(engine.calls().len(), 1);
@@ -1103,7 +1477,7 @@ mod tests {
         let mut engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
         engine.unmanaged.push(PROXY_NAME.into());
         let err = manager(&engine)
-            .stop_component(WebComponent::Proxy, &[])
+            .stop_component(WebComponent::Proxy, &[], free_ports())
             .await
             .unwrap_err();
         assert!(matches!(err, EngineError::NotManaged(_)), "{err:?}");
@@ -1115,13 +1489,13 @@ mod tests {
         let php = php_container_name("8.3");
         let engine = FakeEngine::with(&php, ContainerState::Running);
         let m = manager(&engine);
-        m.restart_component(WebComponent::Php("8.3"), &[], free_port())
+        m.restart_component(WebComponent::Php("8.3"), &[], free_ports())
             .await
             .unwrap();
         assert_eq!(engine.calls(), [format!("restart {php}")]);
 
         engine.set(&php, ContainerState::Stopped);
-        m.restart_component(WebComponent::Php("8.3"), &[], free_port())
+        m.restart_component(WebComponent::Php("8.3"), &[], free_ports())
             .await
             .unwrap();
         assert_eq!(engine.calls()[1], format!("start {php}"));
@@ -1182,14 +1556,16 @@ mod tests {
             engine,
             projects_root: root.join("www"),
             nginx_conf_dir: root.join("conf.d"),
+            certs_dir: root.join("certs"),
         }
     }
 
-    /// Zwei verschiedene, (sehr wahrscheinlich) freie Ports.
-    fn two_free_ports() -> (u16, u16) {
+    /// Alte und neue Proxy-Ports: HTTP geändert, HTTPS gleich (alle frei).
+    fn two_free_ports() -> (ProxyPorts, ProxyPorts) {
         let (_a, a) = occupy();
         let (_b, b) = occupy();
-        (a, b)
+        let (_c, https) = occupy();
+        (ProxyPorts { http: a, https }, ProxyPorts { http: b, https })
     }
 
     #[tokio::test]
@@ -1205,7 +1581,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(*saved.lock().unwrap(), Some(new));
-        assert_eq!(*engine.run_ports.lock().unwrap(), [new]);
+        assert_eq!(*engine.run_ports.lock().unwrap(), [new.http, new.https]);
         assert_eq!(engine.state(PROXY_NAME), ContainerState::Running);
     }
 
@@ -1220,11 +1596,12 @@ mod tests {
         assert!(err.contains("DB gesperrt"), "{err}");
         assert!(
             err.contains(&format!(
-                "Der Port bleibt {old}; der Webserver läuft wieder."
+                "Der Port bleibt {}; der Webserver läuft wieder.",
+                old.http
             )),
             "{err}"
         );
-        assert_eq!(*engine.run_ports.lock().unwrap(), [old]);
+        assert_eq!(*engine.run_ports.lock().unwrap(), [old.http, old.https]);
         assert_eq!(engine.state(PROXY_NAME), ContainerState::Running);
     }
 
@@ -1258,14 +1635,21 @@ mod tests {
 
     #[tokio::test]
     async fn change_proxy_port_reports_stopped_when_restart_fails_too() {
-        let (_guard, old) = occupy();
+        let (_guard, occupied) = occupy();
         let (_, new) = two_free_ports();
+        let old = ProxyPorts {
+            http: occupied,
+            https: new.https,
+        };
         let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
         let err = temp_manager(&engine)
             .change_proxy_port(&[], old, new, |_| Err("kaputt".into()))
             .await
             .unwrap_err();
-        assert!(err.contains(&format!("Der Port bleibt {old}")), "{err}");
+        assert!(
+            err.contains(&format!("Der Port bleibt {}", old.http)),
+            "{err}"
+        );
         assert!(err.contains("ist jetzt gestoppt"), "{err}");
         assert_eq!(engine.state(PROXY_NAME), ContainerState::NotFound);
     }
@@ -1290,7 +1674,10 @@ mod tests {
             .change_proxy_port(&[], old, new, |_| Err("kaputt".into()))
             .await
             .unwrap_err();
-        assert!(err.ends_with(&format!("Der Port bleibt {old}.")), "{err}");
+        assert!(
+            err.ends_with(&format!("Der Port bleibt {}.", old.http)),
+            "{err}"
+        );
         assert!(engine.calls().is_empty(), "{:?}", engine.calls());
     }
 
@@ -1312,6 +1699,239 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("nicht von Taurigon angelegt"), "{err}");
         assert!(!*saved.lock().unwrap());
+        assert!(engine.calls().is_empty(), "{:?}", engine.calls());
+    }
+
+    #[tokio::test]
+    async fn change_proxy_https_port_recreates_proxy_and_reports_https_port() {
+        let (old, _) = two_free_ports();
+        let new = ProxyPorts {
+            http: old.http,
+            https: free_port(),
+        };
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        let saved = Mutex::new(None);
+        temp_manager(&engine)
+            .change_proxy_port(&[], old, new, |p| {
+                *saved.lock().unwrap() = Some(p);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(*saved.lock().unwrap(), Some(new));
+        assert_eq!(*engine.run_ports.lock().unwrap(), [new.http, new.https]);
+
+        // Fehlerfall: Meldung nennt den HTTPS-Port.
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        let err = temp_manager(&engine)
+            .change_proxy_port(&[], old, new, |_| Err("kaputt".into()))
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains(&format!("auf {} geändert", new.https))
+                && err.contains(&format!("Der Port bleibt {}", old.https)),
+            "{err}"
+        );
+    }
+
+    // ---- HTTPS: Neuerzeugung des Proxys (zusätzliche Abdeckung) ---------------
+
+    #[tokio::test]
+    async fn restart_of_outdated_foreign_proxy_is_refused() {
+        let mut engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        engine.unmanaged.push(PROXY_NAME.into());
+        engine.set_published(PROXY_NAME, &[80]);
+        let dir = TempDir::new("restart-foreign-outdated");
+        let err = dir
+            .manager(&engine)
+            .restart_component(WebComponent::Proxy, &[], free_ports())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::NotManaged(_)), "{err:?}");
+        assert!(engine.calls().is_empty(), "{:?}", engine.calls());
+        assert_eq!(engine.state(PROXY_NAME), ContainerState::Running);
+    }
+
+    #[tokio::test]
+    async fn restart_of_proxy_with_unknown_ports_is_a_plain_restart() {
+        // Engine kann die Ports nicht ermitteln (None) → gilt als aktuell.
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        let dir = TempDir::new("restart-unknown-ports");
+        dir.manager(&engine)
+            .restart_component(WebComponent::Proxy, &[], free_ports())
+            .await
+            .unwrap();
+        assert_eq!(engine.calls(), [format!("restart {PROXY_NAME}")]);
+    }
+
+    #[tokio::test]
+    async fn restart_of_current_proxy_with_https_is_a_plain_restart() {
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        engine.set_published(PROXY_NAME, &[80, 443]);
+        let dir = TempDir::new("restart-current");
+        dir.manager(&engine)
+            .restart_component(WebComponent::Proxy, &[], free_ports())
+            .await
+            .unwrap();
+        assert_eq!(engine.calls(), [format!("restart {PROXY_NAME}")]);
+    }
+
+    #[tokio::test]
+    async fn apply_https_change_recreates_outdated_running_proxy() {
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        engine.set_published(PROXY_NAME, &[80]);
+        let dir = TempDir::new("ssl-outdated");
+        let certs = dir.0.join("certs");
+        std::fs::create_dir_all(&certs).unwrap();
+        std::fs::write(certs.join("site.crt.pem"), "c").unwrap();
+        std::fs::write(certs.join("site.key.pem"), "k").unwrap();
+        let ports = free_ports();
+
+        dir.manager(&engine)
+            .apply_https_change(&[project("site", "static", None)], ports)
+            .await
+            .unwrap();
+
+        let calls = engine.calls();
+        let pos = |c: String| calls.iter().position(|x| *x == c);
+        let remove = pos(format!("remove {PROXY_NAME}")).expect("remove fehlt");
+        let run = pos(format!("run {PROXY_NAME}")).expect("run fehlt");
+        assert!(remove < run, "{calls:?}");
+        assert_eq!(*engine.run_ports.lock().unwrap(), [ports.http, ports.https]);
+        assert_eq!(engine.state(PROXY_NAME), ContainerState::Running);
+        // vHost wurde vor dem Neuerzeugen mit HTTPS geschrieben.
+        assert!(dir.vhost("site").contains("listen 443 ssl;"));
+    }
+
+    #[tokio::test]
+    async fn apply_https_change_never_touches_foreign_proxy() {
+        let mut engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        engine.unmanaged.push(PROXY_NAME.into());
+        engine.set_published(PROXY_NAME, &[80]);
+        let dir = TempDir::new("ssl-foreign");
+        let err = dir
+            .manager(&engine)
+            .apply_https_change(&[project("site", "static", None)], free_ports())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::NotManaged(_)), "{err:?}");
+        let calls = engine.calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.starts_with("stop") || c.starts_with("remove") || c.starts_with("run")),
+            "{calls:?}"
+        );
+        assert_eq!(engine.state(PROXY_NAME), ContainerState::Running);
+    }
+
+    #[tokio::test]
+    async fn stopped_proxy_with_occupied_https_port_is_not_started() {
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Stopped);
+        engine.set_published(PROXY_NAME, &[80, 443]);
+        let (_guard, https) = occupy();
+        let ports = ProxyPorts {
+            http: free_port(),
+            https,
+        };
+        match manager(&engine).ensure_proxy(ports).await {
+            Err(EngineError::PortInUse(msg)) => {
+                assert!(msg.contains(&https.to_string()), "{msg}");
+            }
+            other => panic!("PortInUse erwartet, bekam {other:?}"),
+        }
+        assert!(engine.calls().is_empty(), "{:?}", engine.calls());
+    }
+
+    #[tokio::test]
+    async fn https_vhost_only_for_project_with_own_cert_files() {
+        // „shop“ hat ein Zertifikat, „shop2“ nicht – kein Präfix-Treffer.
+        let engine = FakeEngine::default();
+        let dir = TempDir::new("ssl-prefix");
+        let certs = dir.0.join("certs");
+        std::fs::create_dir_all(&certs).unwrap();
+        std::fs::write(certs.join("shop.crt.pem"), "c").unwrap();
+        std::fs::write(certs.join("shop.key.pem"), "k").unwrap();
+        dir.manager(&engine)
+            .sync_vhosts(
+                &[
+                    project("shop", "static", None),
+                    project("shop2", "static", None),
+                ],
+                free_ports(),
+            )
+            .await
+            .unwrap();
+        assert!(dir.vhost("shop").contains("listen 443 ssl;"));
+        assert!(!dir.vhost("shop2").contains("443"));
+    }
+
+    #[tokio::test]
+    async fn sync_vhosts_recreates_outdated_running_proxy_instead_of_reload() {
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        engine.set_published(PROXY_NAME, &[80]);
+        let dir = TempDir::new("sync-outdated");
+        let ports = free_ports();
+        dir.manager(&engine)
+            .sync_vhosts(&[project("site", "static", None)], ports)
+            .await
+            .unwrap();
+        let calls = engine.calls();
+        assert!(!calls.contains(&format!("exec {PROXY_NAME}")), "{calls:?}");
+        assert!(calls.contains(&format!("remove {PROXY_NAME}")), "{calls:?}");
+        assert!(calls.contains(&format!("run {PROXY_NAME}")), "{calls:?}");
+        assert_eq!(*engine.run_ports.lock().unwrap(), [ports.http, ports.https]);
+    }
+
+    #[tokio::test]
+    async fn reload_recreates_outdated_running_proxy_instead_of_reload() {
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        engine.set_published(PROXY_NAME, &[80]);
+        let dir = TempDir::new("reload-outdated");
+        let ports = free_ports();
+        dir.manager(&engine)
+            .reload(&[project("site", "static", None)], ports)
+            .await
+            .unwrap();
+        let calls = engine.calls();
+        assert!(!calls.contains(&format!("exec {PROXY_NAME}")), "{calls:?}");
+        assert_eq!(
+            calls,
+            [
+                format!("stop {PROXY_NAME}"),
+                format!("remove {PROXY_NAME}"),
+                format!("run {PROXY_NAME}")
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn reload_and_sync_keep_current_proxy_and_just_reload() {
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        engine.set_published(PROXY_NAME, &[80, 443]);
+        let dir = TempDir::new("reload-current");
+        let m = dir.manager(&engine);
+        m.reload(&[], free_ports()).await.unwrap();
+        m.sync_vhosts(&[], free_ports()).await.unwrap();
+        assert_eq!(
+            engine.calls(),
+            [format!("exec {PROXY_NAME}"), format!("exec {PROXY_NAME}")]
+        );
+    }
+
+    #[tokio::test]
+    async fn reload_and_sync_never_touch_foreign_outdated_proxy() {
+        let mut engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        engine.unmanaged.push(PROXY_NAME.into());
+        engine.set_published(PROXY_NAME, &[80]);
+        let dir = TempDir::new("reload-foreign");
+        let m = dir.manager(&engine);
+        for err in [
+            m.reload(&[], free_ports()).await.unwrap_err(),
+            m.sync_vhosts(&[], free_ports()).await.unwrap_err(),
+        ] {
+            assert!(matches!(err, EngineError::NotManaged(_)), "{err:?}");
+        }
         assert!(engine.calls().is_empty(), "{:?}", engine.calls());
     }
 }
