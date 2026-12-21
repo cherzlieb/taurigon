@@ -5,6 +5,7 @@
   import StatusBadge from "#lib/components/StatusBadge.svelte";
   import CopyButton from "#lib/components/CopyButton.svelte";
   import EmptyState from "#lib/components/EmptyState.svelte";
+  import { terminalColors } from "#lib/stores/terminalColors";
   import {
     services,
     statuses,
@@ -346,11 +347,12 @@
     <div
       bind:this={box}
       on:scroll={onScroll}
-      class="min-h-48 flex-1 overflow-auto rounded-xl bg-gray-950 py-2 font-mono
-             text-xs leading-relaxed text-gray-200"
+      class="min-h-48 flex-1 overflow-auto rounded-xl border border-gray-200
+             py-2 font-mono text-xs leading-relaxed dark:border-gray-800"
+      style="background: {$terminalColors.background}; color: {$terminalColors.foreground}"
     >
       {#each visible as e, i (i)}
-        <div class="flex gap-3 px-3 py-0.5 hover:bg-white/5">
+        <div class="flex gap-3 px-3 py-0.5 hover:bg-current/5">
           <span class="shrink-0 text-gray-500">{formatTime(e.ts)}</span>
           <span class="w-28 shrink-0 truncate {colors[e.source] ?? ''}">
             {labels[e.source] ?? e.source}

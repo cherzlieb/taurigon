@@ -14,7 +14,7 @@ use crate::projects::ProjectManager;
 use crate::services::catalog::{ServiceInfoDto, ServiceKind};
 use crate::services::{ServiceManager, ServiceStatusDto};
 use crate::state::AppState;
-use crate::system::inspector::SystemInfoDto;
+use crate::system::inspector::{ContainerEngineKind, SystemInfoDto};
 use crate::terminal::TerminalManager;
 use crate::web::catalog::{php_versions_today, PhpVersionDto, WebComponent};
 use crate::web::{WebComponentInfo, WebManager};
@@ -40,6 +40,65 @@ pub async fn cmd_inspect_system(state: State<'_, AppState>) -> Result<SystemInfo
     log::debug!("cmd_inspect_system aufgerufen");
     let info = state.refresh_system_info().await;
     Ok(info.into())
+}
+
+/// Liefert die gespeicherte Engine-Vorliebe: `"auto"`, `"podman"` oder `"docker"`.
+#[tauri::command]
+pub fn cmd_get_engine_preference(state: State<'_, AppState>) -> String {
+    engine_pref_id(state.engine_preference())
+}
+
+/// Speichert die Engine-Vorliebe und inspiziert das System neu.
+///
+/// Container der jeweils anderen Engine werden nicht übernommen – das
+/// Frontend weist darauf hin.
+#[tauri::command]
+pub async fn cmd_set_engine_preference(
+    state: State<'_, AppState>,
+    engine: String,
+) -> Result<SystemInfoDto, String> {
+    let pref = parse_engine_pref(&engine)?;
+    // Kein Wechsel mitten in einer Start-/Stopp-Aktion.
+    let _ops = state.lock_ops().await;
+    state.set_engine_preference(pref)?;
+    Ok(state.refresh_system_info().await.into())
+}
+
+/// Wandelt die Frontend-Angabe in eine Vorliebe um (`"auto"`/leer = keine).
+fn parse_engine_pref(value: &str) -> Result<Option<ContainerEngineKind>, String> {
+    match value {
+        "" | "auto" => Ok(None),
+        other => ContainerEngineKind::parse(other)
+            .map(Some)
+            .ok_or_else(|| format!("Unbekannte Engine: '{other}'")),
+    }
+}
+
+/// Gegenstück zu [`parse_engine_pref`].
+fn engine_pref_id(pref: Option<ContainerEngineKind>) -> String {
+    pref.map_or_else(|| "auto".to_string(), |k| k.to_string())
+}
+
+/// Speicherorte der App-Daten (nur zur Anzeige in den Einstellungen).
+#[derive(serde::Serialize)]
+pub struct AppPathsDto {
+    /// Basisverzeichnis der Projektdateien.
+    projects: String,
+    /// Verzeichnis der generierten Nginx-Configs.
+    nginx_conf: String,
+    /// SQLite-Datenbankdatei.
+    database: String,
+}
+
+/// Liefert die Speicherorte der App-Daten.
+#[tauri::command]
+pub fn cmd_app_paths() -> AppPathsDto {
+    let show = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+    AppPathsDto {
+        projects: show(crate::projects::default_projects_root()),
+        nginx_conf: show(crate::web::default_nginx_conf_dir()),
+        database: show(crate::db::db_path()),
+    }
 }
 
 /// Stellt das gemeinsame Container-Netzwerk sicher.
@@ -619,37 +678,29 @@ pub async fn cmd_remove_web_component(
 //  Terminal
 // ============================================================================
 
-/// Öffnet eine Terminal-Session im angegebenen Verzeichnis.
+/// Öffnet eine Terminal-Session.
 ///
-/// Die Shell wird aus `$SHELL` ermittelt (Fallback: `/bin/bash`).
+/// * `cwd` leer → Home-Verzeichnis, sonst ein existierendes Verzeichnis.
+/// * `shell` leer → `$SHELL` (Fallback `/bin/bash`); andernfalls muss sie
+///   in [`cmd_available_shells`] vorkommen.
 #[tauri::command]
 pub fn cmd_terminal_open(
     app: AppHandle,
     terminal: State<'_, TerminalManager>,
     session_id: String,
     cwd: String,
+    shell: Option<String>,
 ) -> Result<(), String> {
-    let shell = resolve_shell();
+    let shell = crate::terminal::resolve_shell(shell.as_deref())?;
+    let cwd = crate::terminal::resolve_cwd(&cwd)?;
     log::info!("cmd_terminal_open: shell={shell}, cwd={cwd}");
     terminal.open(app, session_id, &cwd, &shell)
 }
 
-/// Ermittelt eine nutzbare Shell.
-fn resolve_shell() -> String {
-    // 1. $SHELL, falls gesetzt und die Datei existiert.
-    if let Ok(shell) = std::env::var("SHELL") {
-        if !shell.is_empty() && std::path::Path::new(&shell).exists() {
-            return shell;
-        }
-    }
-    // 2. Gängige Fallbacks durchprobieren.
-    for candidate in ["/bin/bash", "/usr/bin/bash", "/bin/sh"] {
-        if std::path::Path::new(candidate).exists() {
-            return candidate.to_string();
-        }
-    }
-    // 3. Letzter Fallback.
-    "/bin/sh".to_string()
+/// Liefert die auf diesem System nutzbaren Shells.
+#[tauri::command]
+pub fn cmd_available_shells() -> Vec<String> {
+    crate::terminal::available_shells()
 }
 
 /// Sendet Eingabedaten an eine Terminal-Session.
@@ -757,4 +808,27 @@ pub async fn cmd_db_create_user(
     mgr.create_user(db_kind, &database, &user, &password)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_preference_roundtrip() {
+        assert_eq!(parse_engine_pref("auto").unwrap(), None);
+        assert_eq!(parse_engine_pref("").unwrap(), None);
+        assert_eq!(
+            parse_engine_pref("docker").unwrap(),
+            Some(ContainerEngineKind::Docker)
+        );
+        assert_eq!(engine_pref_id(None), "auto");
+        assert_eq!(engine_pref_id(Some(ContainerEngineKind::Podman)), "podman");
+    }
+
+    #[test]
+    fn engine_preference_rejects_unknown() {
+        assert!(parse_engine_pref("lxc").is_err());
+        assert!(parse_engine_pref("Docker; rm").is_err());
+    }
 }

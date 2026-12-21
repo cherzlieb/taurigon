@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import { RotateCw, ScrollText, X } from "@lucide/svelte";
   import CopyButton from "#lib/components/CopyButton.svelte";
+  import { terminalColors } from "#lib/stores/terminalColors";
   import { fetchLogs } from "#lib/stores/services";
 
   /**
@@ -109,8 +110,10 @@
         {:else}
           <pre
             bind:this={pre}
-            class="h-[55vh] overflow-auto rounded-lg bg-gray-950 p-3 font-mono
-                   text-xs leading-relaxed whitespace-pre-wrap text-gray-200"
+            class="h-[55vh] overflow-auto rounded-lg border border-gray-200 p-3
+                   font-mono text-xs leading-relaxed whitespace-pre-wrap
+                   dark:border-gray-800"
+            style="background: {$terminalColors.background}; color: {$terminalColors.foreground}"
           >{#if text}{text}{:else if loading}Wird geladen …{:else}Keine Log-Ausgabe.{/if}</pre>
         {/if}
         <p class="mt-2 text-xs text-gray-500">

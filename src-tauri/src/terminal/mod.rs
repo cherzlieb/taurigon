@@ -188,3 +188,120 @@ impl TerminalManager {
         Ok(())
     }
 }
+
+// ============================================================================
+//  Shell- und Verzeichnis-Auswahl
+// ============================================================================
+
+/// Extrahiert die Shell-Pfade aus dem Inhalt von `/etc/shells`
+/// (Kommentare, Leerzeilen und nicht absolute Pfade werden ignoriert).
+fn parse_shells(content: &str) -> Vec<String> {
+    content
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with('/'))
+        .map(String::from)
+        .collect()
+}
+
+/// Liefert alle auf diesem System nutzbaren Shells (ohne Duplikate,
+/// `nologin`/`false` ausgenommen). `$SHELL` steht, falls vorhanden, vorn.
+pub fn available_shells() -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    if let Ok(shell) = std::env::var("SHELL") {
+        candidates.push(shell);
+    }
+    if let Ok(content) = std::fs::read_to_string("/etc/shells") {
+        candidates.extend(parse_shells(&content));
+    }
+    candidates.extend(["/bin/bash", "/bin/sh"].map(String::from));
+
+    let mut result: Vec<String> = Vec::new();
+    for shell in candidates {
+        let name = shell.rsplit('/').next().unwrap_or("");
+        let usable = !shell.is_empty()
+            && !matches!(name, "nologin" | "false" | "")
+            && std::path::Path::new(&shell).is_file();
+        if usable && !result.contains(&shell) {
+            result.push(shell);
+        }
+    }
+    result
+}
+
+/// Ermittelt die zu startende Shell.
+///
+/// `requested` muss – falls angegeben – eine der [`available_shells`] sein
+/// (das Frontend darf keine beliebigen Programme starten). Ohne Angabe
+/// wird die erste verfügbare Shell verwendet (`$SHELL`, sonst Fallbacks).
+pub fn resolve_shell(requested: Option<&str>) -> Result<String, String> {
+    let available = available_shells();
+    match requested.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(shell) if available.iter().any(|s| s == shell) => Ok(shell.to_string()),
+        Some(shell) => Err(format!("Shell '{shell}' ist nicht verfügbar.")),
+        None => Ok(available
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "/bin/sh".to_string())),
+    }
+}
+
+/// Ermittelt das Startverzeichnis: leer → Home-Verzeichnis, sonst muss der
+/// Pfad ein existierendes Verzeichnis sein.
+pub fn resolve_cwd(cwd: &str) -> Result<String, String> {
+    let cwd = cwd.trim();
+    let path = if cwd.is_empty() {
+        dirs::home_dir().ok_or("Home-Verzeichnis nicht gefunden.")?
+    } else {
+        std::path::PathBuf::from(cwd)
+    };
+    if !path.is_dir() {
+        return Err(format!("'{}' ist kein Verzeichnis.", path.display()));
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_shells_ignores_comments_and_blank_lines() {
+        let content = "# /etc/shells\n\n/bin/bash\n  /usr/bin/zsh  \nrelative\n#/bin/fake\n";
+        assert_eq!(parse_shells(content), vec!["/bin/bash", "/usr/bin/zsh"]);
+    }
+
+    #[test]
+    fn available_shells_are_unique_existing_files() {
+        let shells = available_shells();
+        let mut sorted = shells.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), shells.len());
+        assert!(shells.iter().all(|s| std::path::Path::new(s).is_file()));
+    }
+
+    #[test]
+    fn resolve_shell_rejects_unknown_program() {
+        assert!(resolve_shell(Some("/usr/bin/definitely-not-a-shell")).is_err());
+        assert!(resolve_shell(Some("/bin/rm")).is_err());
+    }
+
+    #[test]
+    fn resolve_shell_defaults_and_accepts_listed() {
+        let default = resolve_shell(None).unwrap();
+        assert!(!default.is_empty());
+        assert_eq!(resolve_shell(Some("")).unwrap(), default);
+        assert_eq!(resolve_shell(Some(&default)).unwrap(), default);
+    }
+
+    #[test]
+    fn resolve_cwd_requires_directory() {
+        assert!(resolve_cwd("/definitely/not/here").is_err());
+        let tmp = std::env::temp_dir();
+        assert_eq!(
+            resolve_cwd(tmp.to_str().unwrap()).unwrap(),
+            tmp.to_string_lossy()
+        );
+    }
+}

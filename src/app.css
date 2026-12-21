@@ -1,6 +1,13 @@
 @import "@xterm/xterm/css/xterm.css";
 @import "tailwindcss";
 
+/* xterm setzt den Hintergrund des Viewports per CSS fest auf Schwarz; das
+   Farbschema (hell/dunkel) würde sonst verdeckt. Der Hintergrund kommt vom
+   Terminal-Dock bzw. vom xterm-Theme. */
+.xterm .xterm-viewport {
+  background-color: transparent !important;
+}
+
 /* "class"-Strategie: Dark-Mode wird über <html class="dark"> gesteuert,
    damit wir einen Theme-Toggle bauen können. */
 @custom-variant dark (&:where(.dark, .dark *));

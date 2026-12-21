@@ -11,6 +11,45 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ---
 
+## [0.4.0] – 2026-12-21
+
+### Hinzugefügt
+
+- Terminal-Dock am unteren Rand mit Tabs: mehrere Sitzungen parallel, bleibt
+  beim Seitenwechsel bestehen, ein-/ausklappbar, Höhe per Ziehen änderbar;
+  „+“ öffnet ein Terminal im Home-Verzeichnis. Strg+Umschalt+C/V kopiert/fügt
+  ein; nach Prozessende lässt sich die Shell per „Neu starten“ erneut starten.
+- Erweiterte Einstellungen: Projekt-Standards (Typ, PHP-Version), Terminal
+  (Shell, Schriftgröße, Farbschema), Verhalten (Dienste/Webserver beim Start
+  starten, Status im Hintergrund aktualisieren), System & Engine (Anzeige von
+  Engine, Modus, Distribution, SELinux und Speicherorten; bevorzugte Engine
+  Podman/Docker) sowie „Auf Standard zurücksetzen“.
+- Fenster-Einstellungen: Modus (Fenster, Maximiert, Vollbild), Fenstergröße
+  (gängige Größen von 1280 × 720 bis 2560 × 1440 oder benutzerdefiniert, mindestens 1280 × 720),
+  Skalierung der gesamten Oberfläche (50–250 % in 25-%-Schritten),
+  Titelleiste des Systems oder eigene mit Minimieren/Maximieren/Schließen
+  (auch im Vollbild sichtbar); F11 schaltet Vollbild vorübergehend um.
+- Neue Tabelle `settings` in der SQLite-Datenbank (aktuell für die Engine-Wahl).
+
+### Behoben
+
+- Terminal-Farbschema (hell/dunkel) wurde nicht angezeigt: xterm färbte den
+  Viewport per CSS fest schwarz.
+
+### Geändert
+
+- Das Terminal-Farbschema gilt auch für die Log-Ansichten (Logs-Reiter und
+  Log-Dialog der Dienste).
+- Standard-Fenstergröße ist 1920 × 1080.
+- Schnellerer Start: xterm wird erst beim ersten Terminal geladen, und die
+  Fenster-Einstellungen lösen bei Standardwerten keine Fensteraufrufe mehr aus.
+- `cmd_terminal_open` akzeptiert eine Shell (nur aus der Liste der auf dem
+  System vorhandenen Shells) und startet bei leerem Verzeichnis im
+  Home-Verzeichnis. Das Terminal-Panel der Projekte-Seite entfällt zugunsten
+  des Docks.
+
+---
+
 ## [0.3.0] – 2026-12-21
 
 ### Hinzugefügt

@@ -643,14 +643,14 @@ fn is_valid_project(p: &Project) -> bool {
 }
 
 /// Basisverzeichnis der Projektdateien.
-fn default_projects_root() -> PathBuf {
+pub(crate) fn default_projects_root() -> PathBuf {
     dirs::data_dir()
         .map(|d| d.join("taurigon").join("projects"))
         .unwrap_or_else(|| PathBuf::from("./taurigon-data/projects"))
 }
 
 /// Verzeichnis für generierte Nginx-Configs.
-fn default_nginx_conf_dir() -> PathBuf {
+pub(crate) fn default_nginx_conf_dir() -> PathBuf {
     dirs::data_dir()
         .map(|d| d.join("taurigon").join("nginx").join("conf.d"))
         .unwrap_or_else(|| PathBuf::from("./taurigon-data/nginx/conf.d"))
