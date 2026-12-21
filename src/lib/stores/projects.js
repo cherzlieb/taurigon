@@ -34,6 +34,46 @@ export async function loadProjects() {
 }
 
 
+/**
+ * Verfügbare PHP-Versionen (vom Backend, neueste zuerst). Bleibt leer, wenn
+ * das Laden fehlschlägt – dann lassen sich nur statische Projekte anlegen.
+ * @type {import("svelte/store").Writable<import("#lib/stores/php").PhpVersion[]>}
+ */
+export const phpVersions = writable([]);
+/** Werden die PHP-Versionen gerade geladen? */
+export const phpVersionsLoading = writable(false);
+
+/** @type {Promise<void> | null} */
+let phpVersionsRequest = null;
+
+/**
+ * Lädt die PHP-Versionen einmalig. Nach einem Fehler wird beim nächsten
+ * Aufruf erneut versucht; parallele Aufrufe teilen sich eine Anfrage.
+ * @returns {Promise<void>}
+ */
+export function loadPhpVersions() {
+  if (get(phpVersions).length > 0) return Promise.resolve();
+  if (phpVersionsRequest) return phpVersionsRequest;
+  phpVersionsLoading.set(true);
+  phpVersionsRequest = (async () => {
+    try {
+      const list = await invoke("cmd_php_versions");
+      phpVersions.set(
+        Array.isArray(list)
+          ? /** @type {import("#lib/stores/php").PhpVersion[]} */ (list)
+          : [],
+      );
+    } catch (e) {
+      console.error("PHP-Versionen laden fehlgeschlagen:", e);
+      phpVersions.set([]);
+    } finally {
+      phpVersionsLoading.set(false);
+      phpVersionsRequest = null;
+    }
+  })();
+  return phpVersionsRequest;
+}
+
 /** Lädt nur beim ersten Mal, danach Hintergrund-Refresh. */
 export async function ensureProjects() {
   if (get(projects).length === 0) {

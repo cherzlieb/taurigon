@@ -88,12 +88,12 @@ Einstiegspunkt (keine `lib.rs`).
 |---|---|---|
 | Projektname | `a-z`, `0-9`, `-`; 1–63 Zeichen, kein `-` am Rand | `projects/mod.rs` (`validate_name`) |
 | Projekttyp | `php` oder `static` | `projects/mod.rs` (`validate_project_type`) |
-| PHP-Version | `8.2`, `8.3`, `8.4` | `web/catalog.rs` (`PHP_VERSIONS`) |
+| PHP-Version | `8.2` … `8.6` | `web/catalog.rs` (`PHP_VERSION_INFOS` → `PHP_VERSIONS`) |
 | DB-/Benutzername | `^[A-Za-z_][A-Za-z0-9_]{0,62}$` | `database/mod.rs` (`validate_ident`) |
 | DB-Passwort | nicht leer, keine Steuerzeichen; wird escaped | `database/mod.rs` (`validate_password`) |
 | URL für „Im Browser öffnen“ | nur `http://` / `https://` | `commands.rs` (`cmd_open_url`) |
 | Host-Port | 1024–65535, keine Kollision mit anderen Taurigon-Diensten, frei auf `127.0.0.1` | `ports/mod.rs` (`validate_port`) |
-| Web-Komponente | `proxy`, `php82`, `php83`, `php84` | `web/catalog.rs` (`WebComponent::from_id`) |
+| Web-Komponente | `proxy`, `php82` … `php86` (aus `PHP_VERSIONS` abgeleitet) | `web/catalog.rs` (`WebComponent::from_id`) |
 
 Zusätzlich setzt `tauri.conf.json` eine Content-Security-Policy für das App-Fenster.
 
@@ -211,7 +211,9 @@ Aus demselben Grund ersetzt `ConfirmDialog.svelte` das native `confirm()`. Die K
 
 ### Dienste-Seite und Web-Stack
 
-Die Dienste-Seite (`src/routes/services/+page.svelte`) zeigt neben MariaDB, PostgreSQL und Redis einen Bereich „Web-Stack“ mit Nginx-Proxy und PHP-FPM 8.2/8.3/8.4 (`cmd_list_web_components`). Dort lässt sich der gesamte Web-Stack starten und stoppen, der Proxy-Port ändern und jede Komponente einzeln entfernen (`cmd_remove_web_component`, mit Bestätigungsdialog). Konfigurations- und Projektdateien bleiben dabei erhalten; der nächste Start des Web-Stacks legt die Container wieder an. Die Projekte-Seite liest den Proxy-Port per `cmd_proxy_port` und zeigt ihn an.
+Die Dienste-Seite (`src/routes/services/+page.svelte`) zeigt neben MariaDB, PostgreSQL und Redis einen Bereich „Web-Stack“ mit Nginx-Proxy und allen PHP-FPM-Versionen (`cmd_list_web_components`). Dort lässt sich der gesamte Web-Stack starten und stoppen, der Proxy-Port ändern und jede Komponente einzeln entfernen (`cmd_remove_web_component`, mit Bestätigungsdialog). Konfigurations- und Projektdateien bleiben dabei erhalten; der nächste Start des Web-Stacks legt die Container wieder an. Die Projekte-Seite liest den Proxy-Port per `cmd_proxy_port` und zeigt ihn an.
+
+Die angebotenen PHP-Versionen pflegt allein das Backend in `web/catalog.rs` (`PHP_VERSION_INFOS` mit Ende des Security-Supports, `DEFAULT_PHP_VERSION`). Das Frontend lädt sie per `cmd_php_versions` (`version`, `is_default`, `deprecated`, `eol_date` = letzter Tag mit Sicherheitsupdates). „Veraltet“ heißt: Support endet in weniger als 90 Tagen oder ist vorbei. Die Hilfsfunktionen für Labels und Hinweise liegen in `src/lib/stores/php.js`. Eine neue PHP-Version erfordert nur einen Eintrag in `PHP_VERSION_INFOS`.
 
 ---
 

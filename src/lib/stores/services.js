@@ -261,7 +261,8 @@ export async function setServicePort(id, port) {
 
 /**
  * @typedef {object} WebComponent
- * @property {string} id `proxy`, `php82`, `php83` oder `php84`.
+ * @property {string} id `proxy` oder `php` + Version ohne Punkt (`php82` …
+ *   `php86`); die Liste liefert das Backend.
  * @property {string} name
  * @property {"running" | "stopped" | "not_found"} state
  * @property {number | null} host_port Nur beim Proxy gesetzt.

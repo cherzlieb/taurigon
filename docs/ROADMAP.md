@@ -22,7 +22,7 @@ Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 - ✅ Projektverwaltung (anlegen, auflisten, löschen)
 - ✅ Editor-Integration (Projekt im Editor öffnen)
 - ✅ Nginx-Reverse-Proxy für `.localhost`-Domains
-- ✅ PHP-FPM-Container (8.2 / 8.3 / 8.4, geteilt)
+- ✅ PHP-FPM-Container (8.2 – 8.6, geteilt; seit 8.5/8.6 mit Support-Status)
 - ✅ „Im Browser öffnen" für Projekte
 - ✅ Integriertes Terminal (Basis)
 

@@ -752,9 +752,10 @@ mod tests {
         let list = manager(&engine).components(9080).await.unwrap();
 
         let ids: Vec<_> = list.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(ids, ["proxy", "php82", "php83", "php84"]);
+        assert_eq!(ids, ["proxy", "php82", "php83", "php84", "php85", "php86"]);
         let states: Vec<_> = list.iter().map(|c| c.state.as_str()).collect();
-        assert_eq!(states, ["running", "stopped", "not_found", "not_found"]);
+        assert_eq!(states[..2], ["running", "stopped"]);
+        assert!(states[2..].iter().all(|s| *s == "not_found"), "{states:?}");
         assert_eq!(list[0].host_port, Some(9080));
         assert!(list[1..].iter().all(|c| c.host_port.is_none()));
     }

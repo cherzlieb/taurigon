@@ -16,7 +16,7 @@ use crate::services::{ServiceManager, ServiceStatusDto};
 use crate::state::AppState;
 use crate::system::inspector::SystemInfoDto;
 use crate::terminal::TerminalManager;
-use crate::web::catalog::WebComponent;
+use crate::web::catalog::{php_versions_today, PhpVersionDto, WebComponent};
 use crate::web::{WebComponentInfo, WebManager};
 
 /// Lädt die effektiven Host-Ports (kurzer, synchroner DB-Zugriff – der
@@ -425,11 +425,19 @@ pub async fn cmd_list_web_components(
     web.components(proxy_port).await.map_err(|e| e.to_string())
 }
 
+/// Liefert die angebotenen PHP-Versionen (neueste zuerst) mit
+/// Standard-Kennzeichnung, Support-Ende und Veraltet-Status.
+#[tauri::command]
+pub fn cmd_php_versions() -> Vec<PhpVersionDto> {
+    php_versions_today()
+}
+
 /// Entfernt den Container einer Web-Komponente (Konfiguration und
 /// Projektdateien bleiben erhalten). Nicht vorhanden → kein Fehler.
 ///
 /// # Arguments
-/// * `id` - "proxy" | "php82" | "php83" | "php84".
+/// * `id` - "proxy" oder "php" + Version ohne Punkt (z. B. "php85"),
+///   siehe [`WebComponent::all`].
 #[tauri::command]
 pub async fn cmd_remove_web_component(
     state: State<'_, AppState>,

@@ -44,7 +44,7 @@ eine aufgeräumte grafische Oberfläche.
 - **Projektverwaltung** – PHP-/statische Projekte anlegen, im Editor oder
   Browser öffnen
 - **Web-Stack** – Nginx-Reverse-Proxy für `.localhost`-Domains (Standard-Port
-  8080, anpassbar), geteilte PHP-FPM-Container (8.2 / 8.3 / 8.4); auf der
+  8080, anpassbar), geteilte PHP-FPM-Container (8.2 bis 8.6, Standard 8.5; 8.2 als veraltet markiert); auf der
   Dienste-Seite mit Status, Start/Stopp und Entfernen einzelner Komponenten
 - **Datenbank-Wizard** – Datenbanken und Benutzer in MariaDB/PostgreSQL anlegen
 - **Integriertes Terminal** – Shell im Projektverzeichnis

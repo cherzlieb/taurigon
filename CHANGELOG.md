@@ -26,13 +26,21 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 - Beim Port-Wechsel wird der Container neu erzeugt (Daten in den Volumes
   bleiben erhalten) und, falls er vorher lief, wieder gestartet. Schlägt der
   Wechsel fehl, bleibt der alte Port; die Meldung nennt den Endzustand
-- **Web-Stack auf der Dienste-Seite:** Nginx-Proxy und PHP-FPM 8.2/8.3/8.4
+- **Web-Stack auf der Dienste-Seite:** Nginx-Proxy und PHP-FPM 8.2–8.6
   mit Status und Proxy-Port; der gesamte Web-Stack lässt sich dort starten
   und stoppen, einzelne Komponenten lassen sich entfernen (Konfiguration und
   Projektdateien bleiben erhalten)
 - Neue Commands `cmd_set_service_port`, `cmd_set_proxy_port`,
   `cmd_list_web_components` und `cmd_remove_web_component`
 - Frontend-Tests für die Port-Eingabe (`src/lib/stores/port.test.js`)
+- **PHP 8.5 und 8.6:** neue PHP-FPM-Versionen; 8.5 ist Standard für neue
+  Projekte. Die Versionsliste kommt aus einer einzigen Quelle im Backend
+  (`web/catalog.rs`, Command `cmd_php_versions`) inklusive Ende des
+  Security-Supports. Versionen, deren Support in weniger als 90 Tagen
+  endet, gelten als veraltet (aktuell 8.2, EOL 31.12.2026): Die Auswahl
+  kennzeichnet sie, das Formular zeigt einen Hinweis, und Projekte erhalten
+  ein Badge „veraltet“ bzw. „nicht unterstützt“, wenn ihre Version nicht
+  mehr angeboten wird
 
 ### Geändert
 

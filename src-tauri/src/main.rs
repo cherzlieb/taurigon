@@ -63,6 +63,7 @@ fn main() {
             commands::cmd_set_proxy_port,
             commands::cmd_list_web_components,
             commands::cmd_remove_web_component,
+            commands::cmd_php_versions,
             commands::cmd_terminal_open,
             commands::cmd_terminal_write,
             commands::cmd_terminal_resize,
