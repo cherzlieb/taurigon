@@ -11,7 +11,8 @@ use std::time::Instant;
 use rusqlite::Connection;
 use tokio::sync::Mutex;
 
-use crate::system::inspector::{inspect_system, SystemInfo};
+use crate::db::{get_setting, set_setting, SETTING_ENGINE};
+use crate::system::inspector::{inspect_system, ContainerEngineKind, SystemInfo};
 
 /// Der globale, von Tauri verwaltete Anwendungszustand.
 pub struct AppState {
@@ -27,6 +28,8 @@ pub struct AppState {
     /// (Start/Stopp/Entfernen, Port-Wechsel, Web-Stack). Siehe
     /// [`AppState::lock_ops`].
     ops_lock: Mutex<()>,
+    /// Vom Nutzer bevorzugte Engine (`None` = automatisch).
+    engine_pref: StdMutex<Option<ContainerEngineKind>>,
 }
 
 impl AppState {
@@ -40,11 +43,16 @@ impl AppState {
     pub fn new() -> Self {
         let conn =
             crate::db::open_and_migrate().expect("Datenbank konnte nicht initialisiert werden");
+        let engine_pref = get_setting(&conn, SETTING_ENGINE)
+            .ok()
+            .flatten()
+            .and_then(|v| ContainerEngineKind::parse(&v));
 
         Self {
             info: Mutex::new(None),
             db: StdMutex::new(conn),
             ops_lock: Mutex::new(()),
+            engine_pref: StdMutex::new(engine_pref),
         }
     }
 
@@ -69,7 +77,7 @@ impl AppState {
         if let Some((info, _)) = guard.as_ref() {
             return info.clone();
         }
-        let fresh = run_inspection().await;
+        let fresh = run_inspection(self.engine_preference()).await;
         *guard = Some((fresh.clone(), Instant::now()));
         fresh
     }
@@ -88,9 +96,24 @@ impl AppState {
                 return info.clone();
             }
         }
-        let fresh = run_inspection().await;
+        let fresh = run_inspection(self.engine_preference()).await;
         *guard = Some((fresh.clone(), Instant::now()));
         fresh
+    }
+
+    /// Liefert die bevorzugte Engine (`None` = automatisch).
+    pub fn engine_preference(&self) -> Option<ContainerEngineKind> {
+        *self.engine_pref.lock().expect("Engine-Mutex ist vergiftet")
+    }
+
+    /// Speichert die bevorzugte Engine dauerhaft und im State.
+    /// Die Systeminfo muss danach per [`AppState::refresh_system_info`]
+    /// neu ermittelt werden.
+    pub fn set_engine_preference(&self, pref: Option<ContainerEngineKind>) -> Result<(), String> {
+        let value = pref.map(|k| k.to_string()).unwrap_or_default();
+        set_setting(&self.db(), SETTING_ENGINE, &value)?;
+        *self.engine_pref.lock().expect("Engine-Mutex ist vergiftet") = pref;
+        Ok(())
     }
 
     /// Liefert einen gesperrten Zugriff auf die DB-Verbindung.
@@ -103,8 +126,8 @@ impl AppState {
 
 /// Führt [`inspect_system`] in einem Blocking-Thread aus, damit kein
 /// async-Worker durch die synchronen Prozessaufrufe blockiert wird.
-async fn run_inspection() -> SystemInfo {
-    tauri::async_runtime::spawn_blocking(inspect_system)
+async fn run_inspection(preferred: Option<ContainerEngineKind>) -> SystemInfo {
+    tauri::async_runtime::spawn_blocking(move || inspect_system(preferred))
         .await
         .expect("Systeminspektion ist abgebrochen")
 }

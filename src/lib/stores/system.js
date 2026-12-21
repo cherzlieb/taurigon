@@ -16,6 +16,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {string} distro
  * @property {boolean} selinux_enforcing
  * @property {boolean} is_ready
+ * @property {string[]} available_engines Nutzbare Engines ("podman" | "docker").
  */
 
 /**
@@ -66,4 +67,49 @@ export async function ensureSystemInfo() {
     // Still im Hintergrund aktualisieren (kein Ladezustand).
     loadSystemInfo();
   }
+}
+
+/**
+ * Speicherorte der App-Daten (nur Anzeige).
+ * @typedef {object} AppPaths
+ * @property {string} projects
+ * @property {string} nginx_conf
+ * @property {string} database
+ */
+
+/**
+ * Lädt die Speicherorte der App-Daten.
+ * @returns {Promise<AppPaths>}
+ */
+export async function fetchAppPaths() {
+  return /** @type {AppPaths} */ (await invoke("cmd_app_paths"));
+}
+
+/**
+ * Lädt die auf dem System nutzbaren Shells.
+ * @returns {Promise<string[]>}
+ */
+export async function fetchShells() {
+  return /** @type {string[]} */ (await invoke("cmd_available_shells"));
+}
+
+/**
+ * Liest die gespeicherte Engine-Vorliebe.
+ * @returns {Promise<"auto" | "podman" | "docker">}
+ */
+export async function fetchEnginePreference() {
+  return /** @type {"auto" | "podman" | "docker"} */ (
+    await invoke("cmd_get_engine_preference")
+  );
+}
+
+/**
+ * Speichert die Engine-Vorliebe; das Backend inspiziert das System neu.
+ * @param {"auto" | "podman" | "docker"} engine
+ */
+export async function setEnginePreference(engine) {
+  const info = /** @type {SystemInfo} */ (
+    await invoke("cmd_set_engine_preference", { engine })
+  );
+  systemInfo.set(info);
 }

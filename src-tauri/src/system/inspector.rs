@@ -34,6 +34,17 @@ pub enum ContainerEngineKind {
     Docker,
 }
 
+impl ContainerEngineKind {
+    /// Parst `"podman"` / `"docker"` (sonst `None`).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "podman" => Some(ContainerEngineKind::Podman),
+            "docker" => Some(ContainerEngineKind::Docker),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for ContainerEngineKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -119,6 +130,8 @@ fn format_base(
 pub struct SystemInfo {
     /// Erkannte Engine, oder `None`, wenn weder Podman noch Docker nutzbar ist.
     pub engine: Option<DetectedEngine>,
+    /// Alle nutzbaren Engines (für die Auswahl in den Einstellungen).
+    pub available_engines: Vec<ContainerEngineKind>,
     /// Erkannte Distribution.
     pub distro: Distro,
     /// `true`, wenn SELinux **enforcing** ist → Volume-Mounts brauchen `:Z`.
@@ -145,41 +158,64 @@ impl SystemInfo {
 /// Ein vollständig gefülltes [`SystemInfo`]. Schlägt nie hart fehl –
 /// fehlende Komponenten werden als `None`/`false` bzw. `Distro::Other`
 /// abgebildet, damit das Onboarding dem User gezielt helfen kann.
-pub fn inspect_system() -> SystemInfo {
+///
+/// # Arguments
+/// * `preferred` - Vom Nutzer gewünschte Engine (`None` = automatisch:
+///   Podman, sonst Docker). Ist die gewünschte Engine nicht nutzbar, wird
+///   die andere verwendet.
+pub fn inspect_system(preferred: Option<ContainerEngineKind>) -> SystemInfo {
+    let podman = engine_version("podman");
+    let docker = engine_version("docker");
+
+    let available_engines = [
+        (ContainerEngineKind::Podman, podman.is_some()),
+        (ContainerEngineKind::Docker, docker.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(kind, usable)| usable.then_some(kind))
+    .collect::<Vec<_>>();
+
+    let engine = match choose_engine(preferred, &available_engines) {
+        Some(ContainerEngineKind::Podman) => podman.map(|version| DetectedEngine {
+            kind: ContainerEngineKind::Podman,
+            mode: detect_podman_mode(),
+            version,
+        }),
+        Some(ContainerEngineKind::Docker) => docker.map(|version| DetectedEngine {
+            kind: ContainerEngineKind::Docker,
+            mode: detect_docker_mode(),
+            version,
+        }),
+        None => None,
+    };
+
     SystemInfo {
-        engine: detect_engine(),
+        engine,
+        available_engines,
         distro: detect_distro(),
         selinux_enforcing: detect_selinux_enforcing(),
     }
 }
 
-/// Erkennt die bevorzugte Container-Engine.
+/// Wählt die zu verwendende Engine aus den nutzbaren.
 ///
-/// Prüft in dieser Reihenfolge:
-/// 1. **Podman** – bevorzugt (rootless).
-/// 2. **Docker** – Fallback.
+/// Reihenfolge ohne Vorliebe: **Podman** (rootless), dann **Docker**. Mit
+/// Vorliebe gewinnt die gewünschte Engine, sofern sie nutzbar ist.
 ///
 /// # Returns
-/// - `Some(DetectedEngine)` für die erste nutzbare Engine
-/// - `None`, wenn keine Engine im `PATH` gefunden bzw. lauffähig ist
-fn detect_engine() -> Option<DetectedEngine> {
-    if let Some(version) = engine_version("podman") {
-        return Some(DetectedEngine {
-            kind: ContainerEngineKind::Podman,
-            mode: detect_podman_mode(),
-            version,
-        });
+/// `None`, wenn keine Engine nutzbar ist.
+fn choose_engine(
+    preferred: Option<ContainerEngineKind>,
+    available: &[ContainerEngineKind],
+) -> Option<ContainerEngineKind> {
+    if let Some(kind) = preferred {
+        if available.contains(&kind) {
+            return Some(kind);
+        }
     }
-
-    if let Some(version) = engine_version("docker") {
-        return Some(DetectedEngine {
-            kind: ContainerEngineKind::Docker,
-            mode: detect_docker_mode(),
-            version,
-        });
-    }
-
-    None
+    [ContainerEngineKind::Podman, ContainerEngineKind::Docker]
+        .into_iter()
+        .find(|k| available.contains(k))
 }
 
 /// Erzeugt ein Kommando für eine Engine-Binary – unter WSL mit bereinigtem
@@ -338,6 +374,8 @@ pub struct SystemInfoDto {
     pub engine_mode: Option<String>,
     /// Versionsstring der Engine, oder null.
     pub engine_version: Option<String>,
+    /// Alle nutzbaren Engines ("podman", "docker").
+    pub available_engines: Vec<String>,
     /// Distributionsname als String.
     pub distro: String,
     /// SELinux enforcing?
@@ -365,9 +403,52 @@ impl From<SystemInfo> for SystemInfoDto {
             engine_kind: kind,
             engine_mode: mode,
             engine_version: version,
+            available_engines: info
+                .available_engines
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             distro: info.distro.to_string(),
             selinux_enforcing: info.selinux_enforcing,
             is_ready: info.is_ready(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ContainerEngineKind::{Docker, Podman};
+
+    #[test]
+    fn without_preference_podman_wins_over_docker() {
+        assert_eq!(choose_engine(None, &[Podman, Docker]), Some(Podman));
+        assert_eq!(choose_engine(None, &[Docker]), Some(Docker));
+    }
+
+    #[test]
+    fn preference_wins_when_usable() {
+        assert_eq!(choose_engine(Some(Docker), &[Podman, Docker]), Some(Docker));
+        assert_eq!(choose_engine(Some(Podman), &[Podman, Docker]), Some(Podman));
+    }
+
+    #[test]
+    fn unusable_preference_falls_back() {
+        assert_eq!(choose_engine(Some(Docker), &[Podman]), Some(Podman));
+        assert_eq!(choose_engine(Some(Podman), &[Docker]), Some(Docker));
+    }
+
+    #[test]
+    fn no_engine_means_none() {
+        assert_eq!(choose_engine(None, &[]), None);
+        assert_eq!(choose_engine(Some(Podman), &[]), None);
+    }
+
+    #[test]
+    fn engine_kind_parses_known_names_only() {
+        assert_eq!(ContainerEngineKind::parse("podman"), Some(Podman));
+        assert_eq!(ContainerEngineKind::parse("docker"), Some(Docker));
+        assert_eq!(ContainerEngineKind::parse("auto"), None);
+        assert_eq!(ContainerEngineKind::parse(""), None);
     }
 }

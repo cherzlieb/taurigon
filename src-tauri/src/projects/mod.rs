@@ -276,7 +276,7 @@ pub(crate) fn validate_name(name: &str) -> Result<(), String> {
 }
 
 /// Liefert das Basisverzeichnis für Projektdateien.
-fn default_projects_root() -> PathBuf {
+pub(crate) fn default_projects_root() -> PathBuf {
     dirs::data_dir()
         .map(|d| d.join("taurigon").join("projects"))
         .unwrap_or_else(|| PathBuf::from("./taurigon-data/projects"))

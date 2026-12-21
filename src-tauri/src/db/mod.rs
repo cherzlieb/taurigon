@@ -50,14 +50,93 @@ pub(crate) fn migrate(conn: &Connection) -> Result<(), String> {
         CREATE TABLE IF NOT EXISTS port_overrides (
             key   TEXT PRIMARY KEY,
             port  INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS settings (
+            key    TEXT PRIMARY KEY,
+            value  TEXT NOT NULL
         );",
     )
     .map_err(|e| format!("Migration fehlgeschlagen: {e}"))
 }
 
+/// Liest eine Einstellung (`None`, wenn nicht gesetzt).
+///
+/// # Arguments
+/// * `key` - Name der Einstellung (z. B. [`SETTING_ENGINE`]).
+pub(crate) fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>, String> {
+    conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+        r.get(0)
+    })
+    .map(Some)
+    .or_else(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => Ok(None),
+        other => Err(other.to_string()),
+    })
+}
+
+/// Speichert eine Einstellung. Ein leerer Wert löscht sie (= Standard).
+pub(crate) fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
+    let result = if value.is_empty() {
+        conn.execute("DELETE FROM settings WHERE key = ?1", [key])
+    } else {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )
+    };
+    result.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Schlüssel der bevorzugten Container-Engine („podman“ / „docker“).
+pub(crate) const SETTING_ENGINE: &str = "engine";
+
 /// Liefert den Pfad zur Datenbankdatei.
-fn db_path() -> PathBuf {
+pub(crate) fn db_path() -> PathBuf {
     dirs::data_dir()
         .map(|d| d.join("taurigon").join("taurigon.db"))
         .unwrap_or_else(|| PathBuf::from("./taurigon-data/taurigon.db"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conn() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn unset_setting_is_none() {
+        assert_eq!(get_setting(&conn(), SETTING_ENGINE).unwrap(), None);
+    }
+
+    #[test]
+    fn setting_can_be_saved_replaced_and_cleared() {
+        let conn = conn();
+        set_setting(&conn, SETTING_ENGINE, "docker").unwrap();
+        assert_eq!(
+            get_setting(&conn, SETTING_ENGINE).unwrap().as_deref(),
+            Some("docker")
+        );
+        set_setting(&conn, SETTING_ENGINE, "podman").unwrap();
+        assert_eq!(
+            get_setting(&conn, SETTING_ENGINE).unwrap().as_deref(),
+            Some("podman")
+        );
+        // Leerer Wert = zurück auf Standard.
+        set_setting(&conn, SETTING_ENGINE, "").unwrap();
+        assert_eq!(get_setting(&conn, SETTING_ENGINE).unwrap(), None);
+    }
+
+    #[test]
+    fn migration_is_idempotent() {
+        let conn = conn();
+        migrate(&conn).unwrap();
+        set_setting(&conn, "a", "b").unwrap();
+        migrate(&conn).unwrap();
+        assert_eq!(get_setting(&conn, "a").unwrap().as_deref(), Some("b"));
+    }
 }

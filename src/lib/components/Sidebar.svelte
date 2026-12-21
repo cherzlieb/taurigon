@@ -33,7 +33,7 @@
 </script>
 
 <aside
-  class="flex h-screen w-60 flex-col border-r border-gray-200 bg-white
+  class="flex h-full w-60 flex-col border-r border-gray-200 bg-white
          dark:border-gray-800 dark:bg-gray-900"
 >
   <!-- Logo / Titel -->

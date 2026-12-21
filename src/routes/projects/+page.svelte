@@ -40,46 +40,28 @@
     openProject,
   } from "#lib/stores/projects";
   import { webStackLocked } from "#lib/stores/services";
-  import { editorCommand } from "#lib/stores/settings";
+  import {
+    editorCommand,
+    defaultProjectType,
+    defaultPhpVersion,
+  } from "#lib/stores/settings";
+  import { openTerminal } from "#lib/stores/terminals";
   import {
     phpVersionOptions,
     findPhpVersion,
-    defaultPhpVersion,
+    defaultPhpVersion as defaultPhpVersionOf,
     deprecationNotice,
     projectPhpStatus,
   } from "#lib/stores/php";
   import Select from "#lib/components/Select.svelte";
-  import Terminal from "#lib/components/Terminal.svelte";
   import StatusBadge from "#lib/components/StatusBadge.svelte";
   import CopyButton from "#lib/components/CopyButton.svelte";
   import EmptyState from "#lib/components/EmptyState.svelte";
 
-  // Aktive Terminal-Session (null = kein Terminal offen).
-  /** @type {{ name: string; cwd: string; sessionId: string } | null} */
-  let activeTerminal = null;
-
-  /**
-   * Öffnet ein Terminal für ein Projekt.
-   * @param {string} name
-   * @param {string} path
-   */
-  function openTerminal(name, path) {
-    activeTerminal = {
-      name,
-      cwd: path,
-      sessionId: crypto.randomUUID(),
-    };
-  }
-
-  /** Schließt das Terminal-Panel. */
-  function closeTerminal() {
-    activeTerminal = null;
-  }
-
   // Formular-State
   let name = "";
   /** @type {"php" | "static"} */
-  let projectType = "php";
+  let projectType = $defaultProjectType;
   /** Gewählte PHP-Version ("" = noch keine, z. B. solange die Liste lädt). */
   let phpVersion = "";
   let creating = false;
@@ -99,7 +81,10 @@
   // Vorauswahl setzen, sobald die Versionen geladen sind. Eine Wahl des
   // Nutzers bleibt erhalten, solange es die Version noch gibt.
   $: if ($phpVersions.length > 0 && !findPhpVersion($phpVersions, phpVersion)) {
-    phpVersion = defaultPhpVersion($phpVersions) ?? "";
+    phpVersion =
+      (findPhpVersion($phpVersions, $defaultPhpVersion)
+        ? $defaultPhpVersion
+        : defaultPhpVersionOf($phpVersions)) ?? "";
   }
 
   // Ohne PHP-Versionen lässt sich nur ein statisches Projekt anlegen.
@@ -634,43 +619,6 @@
           </div>
         </div>
       {/each}
-    </div>
-  {/if}
-  <!-- Terminal-Panel (unten fixiert) -->
-  {#if activeTerminal}
-    <div
-      class="fixed bottom-0 left-60 right-0 z-40 flex h-80 flex-col
-             border-t border-gray-800 bg-[#0a0a0a] shadow-2xl"
-    >
-      <!-- Panel-Kopf -->
-      <div
-        class="flex items-center justify-between border-b border-gray-800
-               px-4 py-2"
-      >
-        <div class="flex items-center gap-2 text-sm text-gray-300">
-          <SquareTerminal size={15} />
-          <span class="font-medium">Terminal</span>
-          <span class="text-gray-500">— {activeTerminal.name}</span>
-        </div>
-        <button
-          class="rounded-sm p-1 text-gray-400 transition hover:bg-gray-800
-                 hover:text-gray-200"
-          on:click={closeTerminal}
-          title="Terminal schließen"
-        >
-          <X size={16} />
-        </button>
-      </div>
-
-      <!-- xterm (remountet bei Projektwechsel dank key) -->
-      <div class="flex-1 overflow-hidden p-2">
-        {#key activeTerminal.sessionId}
-          <Terminal
-            cwd={activeTerminal.cwd}
-            sessionId={activeTerminal.sessionId}
-          />
-        {/key}
-      </div>
     </div>
   {/if}
 </main>

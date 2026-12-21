@@ -42,6 +42,10 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::cmd_inspect_system,
+            commands::cmd_get_engine_preference,
+            commands::cmd_set_engine_preference,
+            commands::cmd_app_paths,
+            commands::cmd_available_shells,
             commands::cmd_ensure_network,
             commands::cmd_list_services,
             commands::cmd_service_status_all,

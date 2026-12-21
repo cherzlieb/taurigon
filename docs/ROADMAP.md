@@ -30,11 +30,13 @@ Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 
 - ✅ Datenbank-Wizard (DB + User + Rechte)
 - ⬜ SSL-Zertifikate via mkcert
-- ⬜ Terminal-Politur
-- ⬜ Erweiterte Einstellungen
+- ✅ Terminal-Politur (Tabs mit mehreren Sitzungen, Schriftgröße/Farbschema/Shell, Neustart)
+- ✅ Fenster-Einstellungen (Modus, gängige Größen oder eigene, eigene Titelleiste, Skalierung 50–250 %)
+- ✅ Erweiterte Einstellungen (Projekt-Standards, Terminal, Autostart/Refresh, Engine-Wahl)
 - ✅ Bessere Lösch-Dialoge
 - ✅ Ports pro Dienst anpassbar (inkl. Belegt-Prüfung)
 - ✅ Web-Stack-Komponenten einzeln entfernen
+- ✅ Web-Stack-Komponenten einzeln starten/stoppen, Logs-Reiter
 
 ## Step 3 – Projekt-Templates ⬜
 
