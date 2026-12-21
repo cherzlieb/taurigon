@@ -66,6 +66,15 @@
     color-scheme: light;
   }
 
+  /* Feste Fenster-Oberfläche: Gescrollt wird nur im Inhaltsbereich
+     (siehe +layout.svelte), nie das ganze Dokument – sonst rutscht die
+     Sidebar mit weg. */
+  html,
+  body {
+    height: 100%;
+    overflow: hidden;
+  }
+
   body {
     @apply bg-gray-50 text-gray-900 dark:bg-gray-950 dark:text-gray-100;
     @apply antialiased;

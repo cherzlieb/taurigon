@@ -41,6 +41,32 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
   kennzeichnet sie, das Formular zeigt einen Hinweis, und Projekte erhalten
   ein Badge „veraltet“ bzw. „nicht unterstützt“, wenn ihre Version nicht
   mehr angeboten wird
+- **Web-Stack einzeln steuerbar:** Nginx-Proxy und jede PHP-FPM-Version lassen
+  sich auf der Dienste-Seite einzeln starten, stoppen und neu starten (Commands
+  `cmd_start_web_component`, `cmd_stop_web_component`,
+  `cmd_restart_web_component`). Je Komponente werden Image und Anzahl der
+  nutzenden Projekte angezeigt; unbenutzte, nicht erstellte PHP-Versionen
+  stehen eingeklappt unter „Weitere PHP-Versionen“
+- **Logs:** Die letzten 200 Zeilen jedes Dienst- und Web-Containers lassen
+  sich in einem Dialog ansehen (Command `cmd_container_logs`, stdout und
+  stderr zeitlich zusammengeführt, nur für Taurigon-Container)
+- **Zugangsdaten kopieren:** Dienst-Karten zeigen Host, Port, Benutzer,
+  Passwort und Verbindungs-URL mit Kopieren-Button; „Alle starten/stoppen“
+  für die Datendienste
+- **Datenbanken je Engine:** „Neue Datenbank“ steht jetzt im jeweiligen
+  Abschnitt (MariaDB/PostgreSQL) und klappt eine Eingabezeile auf; bei
+  gestopptem Dienst gibt es direkt „Dienst starten“. Dazu: Verbindungs-URL
+  kopieren, Passwort-Generator und Anzeigen-Umschalter im Benutzer-Dialog,
+  Ladezustand und Fehler je Engine
+- **Projekte:** kompakter Webserver-Status im Seitenkopf, einklappbares
+  Formular „Neues Projekt“, Suche (ab 4 Projekten), PHP-Version eines
+  Projekts nachträglich ändern (`cmd_update_project_php`), Projektordner
+  öffnen (`cmd_open_project_folder`), Domain-URL kopieren; mehrere Projekte
+  lassen sich per Checkbox auswählen und gemeinsam löschen (eine Rückfrage,
+  optional inkl. Dateien; ein Fehler bei einem Projekt bricht den Rest nicht ab)
+- Dashboard: Schnellstatus (laufende Dienste, Web-Stack, Projektanzahl)
+- Toast-Meldungen (`Toaster.svelte`, Store `toast.js`) statt `alert()`;
+  gemeinsame Bausteine `StatusBadge`, `CopyButton`, `EmptyState`
 
 ### Geändert
 
@@ -57,6 +83,10 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ### Behoben
 
+- Beim Scrollen bis zum Listenende rutschte die ganze Oberfläche (Sidebar
+  inkl.) nach oben: Das Dokument selbst war scrollbar. Gescrollt wird jetzt
+  nur noch im Inhaltsbereich
+- Fehlermeldungen erscheinen als Toast statt als blockierendes `alert()`-Fenster
 - Fehler beim Löschen von Projekten und Datenbanken werden jetzt angezeigt
   statt stillschweigend verschluckt
 - Ist ein Port bereits belegt, meldet Taurigon das vor dem Start

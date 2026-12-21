@@ -142,6 +142,37 @@ impl<'a> ProjectManager<'a> {
         })
     }
 
+    /// Ändert die PHP-Version eines PHP-Projekts.
+    ///
+    /// Die Projektdateien bleiben unberührt; der Aufrufer lädt danach die
+    /// Web-Konfiguration neu (vHost zeigt dann auf den neuen PHP-FPM).
+    ///
+    /// # Errors
+    /// - Projekt existiert nicht
+    /// - Projekt ist nicht vom Typ „php“
+    /// - Version nicht in der Allowlist
+    pub fn set_php_version(&self, id: i64, php_version: &str) -> Result<(), String> {
+        let project_type: String = self
+            .conn
+            .query_row(
+                "SELECT project_type FROM projects WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .map_err(|_| "Das Projekt wurde nicht gefunden.".to_string())?;
+        if project_type != "php" {
+            return Err("Nur PHP-Projekte haben eine PHP-Version.".into());
+        }
+        let version = normalize_php_version(&project_type, Some(php_version.to_string()))?;
+        self.conn
+            .execute(
+                "UPDATE projects SET php_version = ?1 WHERE id = ?2",
+                params![version, id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// Löscht ein Projekt (DB-Eintrag + optional die Dateien).
     ///
     /// # Arguments
@@ -254,6 +285,56 @@ fn default_projects_root() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- set_php_version -----------------------------------------------------
+
+    /// In-Memory-DB mit je einem PHP- und einem statischen Projekt (IDs 1, 2).
+    fn db_with_projects() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects (name, domain, project_type, php_version, path)
+               VALUES ('shop', 'shop.localhost', 'php', '8.3', '/tmp/shop');
+             INSERT INTO projects (name, domain, project_type, php_version, path)
+               VALUES ('site', 'site.localhost', 'static', NULL, '/tmp/site');",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn php_version_of(conn: &Connection, id: i64) -> Option<String> {
+        conn.query_row(
+            "SELECT php_version FROM projects WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn php_version_can_be_changed() {
+        let conn = db_with_projects();
+        ProjectManager::new(&conn)
+            .set_php_version(1, "8.5")
+            .unwrap();
+        assert_eq!(php_version_of(&conn, 1).as_deref(), Some("8.5"));
+    }
+
+    #[test]
+    fn php_version_change_validates_input() {
+        let conn = db_with_projects();
+        let m = ProjectManager::new(&conn);
+        assert!(m.set_php_version(1, "../evil").is_err());
+        assert!(m.set_php_version(1, "7.4").is_err());
+        assert!(m.set_php_version(1, "").is_err());
+        // Statische Projekte haben keine PHP-Version.
+        assert!(m.set_php_version(2, "8.3").is_err());
+        // Unbekanntes Projekt.
+        assert!(m.set_php_version(99, "8.3").is_err());
+        // Nichts wurde verändert.
+        assert_eq!(php_version_of(&conn, 1).as_deref(), Some("8.3"));
+        assert_eq!(php_version_of(&conn, 2), None);
+    }
 
     // ---- validate_name -------------------------------------------------------
 

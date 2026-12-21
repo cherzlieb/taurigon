@@ -43,6 +43,11 @@ pub struct WebComponentInfo {
     pub state: String,
     /// Effektiver Host-Port – nur beim Proxy gesetzt.
     pub host_port: Option<u16>,
+    /// Container-Image der Komponente.
+    pub image: String,
+    /// Anzahl Projekte, die die Komponente nutzen: beim Proxy alle Projekte,
+    /// bei PHP-FPM die PHP-Projekte dieser Version.
+    pub project_count: usize,
 }
 
 /// Default-Server, der unbekannte Domains sauber ablehnt (statt auf den
@@ -152,21 +157,125 @@ impl<'a> WebManager<'a> {
     ///
     /// # Arguments
     /// * `proxy_port` - Effektiver Host-Port des Proxys (für die Anzeige).
-    pub async fn components(&self, proxy_port: u16) -> EngineResult<Vec<WebComponentInfo>> {
+    /// * `projects`   - Alle Projekte (für die Nutzungs-Anzahl je Komponente).
+    pub async fn components(
+        &self,
+        proxy_port: u16,
+        projects: &[Project],
+    ) -> EngineResult<Vec<WebComponentInfo>> {
         let mut result = Vec::new();
         for component in WebComponent::all() {
             let status = self
                 .engine
                 .container_status(&component.container_name())
                 .await?;
+            let (image, project_count) = match component {
+                WebComponent::Proxy => (PROXY_IMAGE.to_string(), projects.len()),
+                WebComponent::Php(v) => (
+                    php_image(v),
+                    projects
+                        .iter()
+                        .filter(|p| p.project_type == "php" && p.php_version.as_deref() == Some(v))
+                        .count(),
+                ),
+            };
             result.push(WebComponentInfo {
                 id: component.id(),
                 name: component.display_name(),
                 state: state_to_str(status.state).to_string(),
                 host_port: (component == WebComponent::Proxy).then_some(proxy_port),
+                image,
+                project_count,
             });
         }
         Ok(result)
+    }
+
+    /// Startet eine einzelne Web-Komponente (legt den Container bei Bedarf
+    /// an).
+    ///
+    /// - **Proxy:** wie [`Self::start`] – vHosts schreiben, benötigte
+    ///   PHP-FPM-Container sicherstellen, Proxy starten. Nginx löst die
+    ///   PHP-Container beim Start auf; ohne sie würde er nicht hochfahren.
+    /// - **PHP-FPM:** nur dieser Container. Läuft der Proxy, lädt er danach
+    ///   die Konfiguration neu (best effort), weil sich die Container-IP
+    ///   geändert haben kann.
+    ///
+    /// Idempotent: Eine bereits laufende Komponente bleibt unberührt.
+    ///
+    /// # Arguments
+    /// * `projects`   - Alle Projekte.
+    /// * `proxy_port` - Effektiver Host-Port des Proxys.
+    pub async fn start_component(
+        &self,
+        component: WebComponent,
+        projects: &[Project],
+        proxy_port: u16,
+    ) -> EngineResult<()> {
+        match component {
+            WebComponent::Proxy => self.start(projects, proxy_port).await,
+            WebComponent::Php(version) => {
+                self.engine.ensure_network().await?;
+                self.ensure_dirs();
+                self.ensure_php(version).await?;
+                self.reload_proxy_if_running().await;
+                Ok(())
+            }
+        }
+    }
+
+    /// Stoppt eine einzelne Web-Komponente. Eine nicht laufende Komponente
+    /// ist kein Fehler; ein Container ohne Taurigon-Label wird nicht
+    /// angefasst.
+    pub async fn stop_component(&self, component: WebComponent) -> EngineResult<()> {
+        let name = component.container_name();
+        let state = self.engine.container_status(&name).await?.state;
+        if state == ContainerState::NotFound {
+            return Ok(());
+        }
+        ensure_managed(self.engine, &name).await?;
+        if state == ContainerState::Running {
+            self.engine.stop_container(&name).await?;
+        }
+        Ok(())
+    }
+
+    /// Startet eine einzelne Web-Komponente neu. Ist sie nicht vorhanden oder
+    /// gestoppt, wird sie stattdessen gestartet (inkl. Port-Prüfung).
+    pub async fn restart_component(
+        &self,
+        component: WebComponent,
+        projects: &[Project],
+        proxy_port: u16,
+    ) -> EngineResult<()> {
+        let name = component.container_name();
+        let state = self.engine.container_status(&name).await?.state;
+        if state != ContainerState::Running {
+            return self.start_component(component, projects, proxy_port).await;
+        }
+
+        ensure_managed(self.engine, &name).await?;
+        if component == WebComponent::Proxy {
+            // Frische vHosts, falls sich seit dem letzten Start etwas geändert hat.
+            self.ensure_dirs();
+            self.write_all_vhosts(projects)?;
+        }
+        self.engine.restart_container(&name).await?;
+        if component != WebComponent::Proxy {
+            self.reload_proxy_if_running().await;
+        }
+        Ok(())
+    }
+
+    /// Lädt die Nginx-Konfiguration neu, falls der Proxy läuft (best effort:
+    /// ein Fehler ist nicht kritisch).
+    async fn reload_proxy_if_running(&self) {
+        if matches!(self.is_running().await, Ok(true)) {
+            let _ = self
+                .engine
+                .exec(PROXY_NAME, &["nginx", "-s", "reload"])
+                .await;
+        }
     }
 
     /// Entfernt den Container einer Web-Komponente (stoppt ihn vorher
@@ -543,7 +652,7 @@ mod tests {
 
     // ---- WebManager mit Fake-Engine (Ports, Entfernen) -----------------------
 
-    use crate::engine::ContainerStatus;
+    use crate::engine::{container_logs, ContainerStatus};
     use crate::system::inspector::ContainerEngineKind;
     use std::collections::HashMap;
     use std::net::TcpListener;
@@ -649,6 +758,9 @@ mod tests {
             self.log(format!("exec {name}"));
             Ok(String::new())
         }
+        async fn logs(&self, name: &str, tail: u32) -> EngineResult<String> {
+            Ok(format!("logs {name} {tail}"))
+        }
     }
 
     /// WebManager mit Test-Verzeichnissen (die Tests schreiben keine Dateien).
@@ -749,7 +861,18 @@ mod tests {
     async fn components_report_state_and_proxy_port_only() {
         let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
         engine.set(&php_container_name("8.2"), ContainerState::Stopped);
-        let list = manager(&engine).components(9080).await.unwrap();
+        let projects = [
+            project("a", "php", Some("8.3")),
+            project("b", "php", Some("8.3")),
+            project("c", "static", None),
+        ];
+        let list = manager(&engine).components(9080, &projects).await.unwrap();
+
+        // Proxy zählt alle Projekte, PHP-FPM nur PHP-Projekte der Version.
+        let counts: Vec<_> = list.iter().map(|c| c.project_count).collect();
+        assert_eq!(counts, [3, 0, 2, 0, 0, 0]);
+        assert_eq!(list[0].image, PROXY_IMAGE);
+        assert_eq!(list[2].image, php_image("8.3"));
 
         let ids: Vec<_> = list.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["proxy", "php82", "php83", "php84", "php85", "php86"]);
@@ -758,6 +881,116 @@ mod tests {
         assert!(states[2..].iter().all(|s| *s == "not_found"), "{states:?}");
         assert_eq!(list[0].host_port, Some(9080));
         assert!(list[1..].iter().all(|c| c.host_port.is_none()));
+    }
+
+    // ---- Einzelne Komponenten starten/stoppen/neu starten ---------------------
+
+    #[tokio::test]
+    async fn start_php_component_creates_only_that_container() {
+        let engine = FakeEngine::default();
+        let php = php_container_name("8.3");
+        manager(&engine)
+            .start_component(WebComponent::Php("8.3"), &[], free_port())
+            .await
+            .unwrap();
+        assert_eq!(engine.state(&php), ContainerState::Running);
+        assert_eq!(engine.calls(), [format!("run {php}")]);
+        assert_eq!(engine.state(PROXY_NAME), ContainerState::NotFound);
+    }
+
+    #[tokio::test]
+    async fn start_php_component_reloads_running_proxy() {
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        let php = php_container_name("8.4");
+        engine.set(&php, ContainerState::Stopped);
+        manager(&engine)
+            .start_component(WebComponent::Php("8.4"), &[], free_port())
+            .await
+            .unwrap();
+        assert_eq!(
+            engine.calls(),
+            [format!("start {php}"), format!("exec {PROXY_NAME}")]
+        );
+    }
+
+    #[tokio::test]
+    async fn start_proxy_component_starts_needed_php_too() {
+        let engine = FakeEngine::default();
+        let projects = [project("shop", "php", Some("8.2"))];
+        manager(&engine)
+            .start_component(WebComponent::Proxy, &projects, free_port())
+            .await
+            .unwrap();
+        assert_eq!(engine.state(PROXY_NAME), ContainerState::Running);
+        assert_eq!(
+            engine.state(&php_container_name("8.2")),
+            ContainerState::Running
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_component_stops_running_and_ignores_missing() {
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        let m = manager(&engine);
+        m.stop_component(WebComponent::Proxy).await.unwrap();
+        assert_eq!(engine.calls(), [format!("stop {PROXY_NAME}")]);
+        // Bereits gestoppt oder nicht vorhanden: nichts zu tun.
+        m.stop_component(WebComponent::Proxy).await.unwrap();
+        m.stop_component(WebComponent::Php("8.3")).await.unwrap();
+        assert_eq!(engine.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn stop_component_refuses_foreign_container() {
+        let mut engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        engine.unmanaged.push(PROXY_NAME.into());
+        let err = manager(&engine)
+            .stop_component(WebComponent::Proxy)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::NotManaged(_)), "{err:?}");
+        assert!(engine.calls().is_empty(), "{:?}", engine.calls());
+    }
+
+    #[tokio::test]
+    async fn restart_component_restarts_running_and_starts_stopped() {
+        let php = php_container_name("8.3");
+        let engine = FakeEngine::with(&php, ContainerState::Running);
+        let m = manager(&engine);
+        m.restart_component(WebComponent::Php("8.3"), &[], free_port())
+            .await
+            .unwrap();
+        assert_eq!(engine.calls(), [format!("restart {php}")]);
+
+        engine.set(&php, ContainerState::Stopped);
+        m.restart_component(WebComponent::Php("8.3"), &[], free_port())
+            .await
+            .unwrap();
+        assert_eq!(engine.calls()[1], format!("start {php}"));
+    }
+
+    #[tokio::test]
+    async fn container_logs_need_an_existing_managed_container() {
+        let engine = FakeEngine::default();
+        let err = container_logs(&engine, PROXY_NAME, 50).await.unwrap_err();
+        assert!(matches!(err, EngineError::ContainerMissing(_)), "{err:?}");
+
+        let mut engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        engine.unmanaged.push(PROXY_NAME.into());
+        let err = container_logs(&engine, PROXY_NAME, 50).await.unwrap_err();
+        assert!(matches!(err, EngineError::NotManaged(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn container_logs_clamp_the_requested_lines() {
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        let text = container_logs(&engine, PROXY_NAME, 1_000_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            text,
+            format!("logs {PROXY_NAME} {}", crate::engine::MAX_LOG_LINES)
+        );
     }
 
     // ---- Fremde Container (ohne Taurigon-Label) -------------------------------

@@ -13,7 +13,8 @@ use async_trait::async_trait;
 
 use super::{
     cli_container_is_managed, cli_container_status, cli_ensure_network, cli_exec, cli_image_exists,
-    cli_run_container, run_cli_unit, ContainerEngine, ContainerSpec, ContainerStatus, EngineResult,
+    cli_logs, cli_run_container, run_cli_unit, ContainerEngine, ContainerSpec, ContainerStatus,
+    EngineResult,
 };
 use crate::system::inspector::ContainerEngineKind;
 
@@ -89,5 +90,9 @@ impl ContainerEngine for DockerEngine {
 
     async fn exec(&self, name: &str, cmd: &[&str]) -> EngineResult<String> {
         cli_exec(Self::BINARY, name, cmd).await
+    }
+
+    async fn logs(&self, name: &str, tail: u32) -> EngineResult<String> {
+        cli_logs(Self::BINARY, name, tail).await
     }
 }
