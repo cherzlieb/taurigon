@@ -19,7 +19,8 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
-use crate::engine::{ContainerEngine, ContainerState, EngineResult};
+use crate::engine::{ensure_managed, ContainerEngine, ContainerState, EngineResult};
+use crate::ports::{self, EffectivePorts, PortTarget};
 use catalog::ServiceKind;
 
 /// Laufzeitstatus eines Dienstes – wird ans Frontend geliefert.
@@ -29,19 +30,21 @@ pub struct ServiceStatusDto {
     pub id: String,
     /// "running" | "stopped" | "not_found"
     pub state: String,
-    /// Host-Port des Dienstes.
+    /// Effektiver Host-Port des Dienstes.
     pub host_port: u16,
 }
 
 /// Verwaltet die vordefinierten Dienste über eine Container-Engine.
 ///
-/// Hält eine Referenz auf die (boxed) Engine und das Datenwurzel-Verzeichnis
-/// für Persistenz.
+/// Hält eine Referenz auf die (boxed) Engine, das Datenwurzel-Verzeichnis
+/// für Persistenz und die effektiven Host-Ports.
 pub struct ServiceManager<'a> {
     /// Die zu verwendende Container-Engine (Podman/Docker).
     engine: &'a dyn ContainerEngine,
     /// Basisverzeichnis für persistente Daten.
     data_root: PathBuf,
+    /// Effektive Host-Ports (Standard oder Nutzer-Override).
+    ports: EffectivePorts,
 }
 
 impl<'a> ServiceManager<'a> {
@@ -49,11 +52,26 @@ impl<'a> ServiceManager<'a> {
     ///
     /// # Arguments
     /// * `engine` - Referenz auf die aktive Container-Engine.
-    pub fn new(engine: &'a dyn ContainerEngine) -> Self {
+    /// * `ports`  - Effektive Host-Ports (siehe [`EffectivePorts::load`]).
+    pub fn new(engine: &'a dyn ContainerEngine, ports: EffectivePorts) -> Self {
         Self {
             engine,
             data_root: default_data_root(),
+            ports,
         }
+    }
+
+    /// Ersetzt das Datenwurzel-Verzeichnis (nur Tests: nichts im echten
+    /// Datenverzeichnis anlegen).
+    #[cfg(test)]
+    pub(crate) fn with_data_root(mut self, data_root: PathBuf) -> Self {
+        self.data_root = data_root;
+        self
+    }
+
+    /// Prüft vor dem Start, ob der Host-Port des Dienstes frei ist.
+    fn ensure_port_free(&self, kind: ServiceKind) -> EngineResult<()> {
+        ports::ensure_free(kind.display_name(), self.ports.service(kind))
     }
 
     /// Startet einen Dienst (Ansatz A: pullt Image bei Bedarf synchron).
@@ -79,10 +97,16 @@ impl<'a> ServiceManager<'a> {
             ContainerState::Running => Ok(()),
 
             // Existiert, ist gestoppt → einfach starten.
-            ContainerState::Stopped => self.engine.start_container(&name).await,
+            ContainerState::Stopped => {
+                self.ensure_port_free(kind)?;
+                self.engine.start_container(&name).await
+            }
 
             // Existiert nicht → neu erstellen.
             ContainerState::NotFound => {
+                // Port vor dem (evtl. langsamen) Pull prüfen.
+                self.ensure_port_free(kind)?;
+
                 // 2a. Image vorhanden? Sonst pullen.
                 let image = kind.image();
                 if !self.engine.image_exists(image).await? {
@@ -97,7 +121,7 @@ impl<'a> ServiceManager<'a> {
                 }
 
                 // 2c. Container erstellen und starten.
-                let spec = kind.build_spec(&self.data_root);
+                let spec = kind.build_spec(&self.data_root, self.ports.service(kind));
                 self.engine.run_container(&spec).await.map(|_id| ())
             }
         }
@@ -121,7 +145,117 @@ impl<'a> ServiceManager<'a> {
     /// Startet einen Dienst neu.
     pub async fn restart(&self, kind: ServiceKind) -> EngineResult<()> {
         let name = kind.container_name();
+        // Ein gestoppter Container wird dabei gestartet → Port vorher prüfen.
+        if self.engine.container_status(&name).await?.state == ContainerState::Stopped {
+            self.ensure_port_free(kind)?;
+        }
         self.engine.restart_container(&name).await
+    }
+
+    /// Stoppt (sauber) und entfernt den Container eines Dienstes, z. B. um
+    /// ihn mit geändertem Port neu zu erzeugen.
+    ///
+    /// Die persistenten Daten (Volume-Verzeichnis) bleiben erhalten. Ein
+    /// Container ohne Taurigon-Label wird nicht angefasst (Fehler).
+    ///
+    /// # Returns
+    /// `true`, wenn der Container vorher lief.
+    pub async fn take_down(&self, kind: ServiceKind) -> EngineResult<bool> {
+        let name = kind.container_name();
+        let state = self.engine.container_status(&name).await?.state;
+        if state != ContainerState::NotFound {
+            ensure_managed(self.engine, &name).await?;
+        }
+
+        if state == ContainerState::Running {
+            self.engine.stop_container(&name).await?;
+        }
+        if state != ContainerState::NotFound {
+            self.engine.remove_container(&name, true).await?;
+        }
+
+        Ok(state == ContainerState::Running)
+    }
+
+    /// Ändert den Host-Port eines Dienstes: Container sauber stoppen und
+    /// entfernen (Daten bleiben), Port speichern, und – lief der Dienst
+    /// vorher – mit neuem Port neu erzeugen und starten.
+    ///
+    /// Scheitert das Entfernen oder Speichern, bleibt der bisherige Port; ein
+    /// vorher laufender Dienst wird dann (best effort) mit dem alten Port
+    /// wieder gestartet. Die Fehlermeldung nennt den Endzustand.
+    ///
+    /// Der Port muss vorher geprüft sein ([`ports::validate_port`]); der
+    /// Aufrufer hält die Lebenszyklus-Sperre.
+    ///
+    /// # Arguments
+    /// * `kind`     - Betroffener Dienst.
+    /// * `new_port` - Neuer, geprüfter Host-Port.
+    /// * `save`     - Speichert den Port-Override (synchron, kurz).
+    ///
+    /// # Errors
+    /// Verständliche deutsche Fehlermeldung inkl. Endzustand.
+    pub async fn change_port(
+        &self,
+        kind: ServiceKind,
+        new_port: u16,
+        save: impl FnOnce(u16) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let label = kind.display_name();
+        let container = kind.container_name();
+        let old_port = self.ports.service(kind);
+
+        let state = self
+            .engine
+            .container_status(&container)
+            .await
+            .map_err(|e| e.to_string())?
+            .state;
+        // Fremde Container gar nicht erst anfassen (nichts wiederherzustellen).
+        if state != ContainerState::NotFound {
+            ensure_managed(self.engine, &container)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        let was_running = state == ContainerState::Running;
+
+        let changed = match self.take_down(kind).await {
+            Ok(_) => save(new_port),
+            Err(e) => Err(e.to_string()),
+        };
+
+        if let Err(e) = changed {
+            let outcome = if !was_running {
+                format!("Der Port bleibt {old_port}.")
+            } else {
+                match self.start(kind).await {
+                    Ok(()) => format!("Der Port bleibt {old_port}; {label} läuft wieder."),
+                    Err(e2) => format!(
+                        "Der Port bleibt {old_port}; {label} konnte nicht wieder gestartet \
+                         werden ({e2}) und ist jetzt gestoppt."
+                    ),
+                }
+            };
+            return Err(format!(
+                "Der Port von {label} konnte nicht auf {new_port} geändert werden: {e}\n{outcome}"
+            ));
+        }
+
+        if was_running {
+            let moved = ServiceManager {
+                engine: self.engine,
+                data_root: self.data_root.clone(),
+                ports: self.ports.clone().with(PortTarget::Service(kind), new_port),
+            };
+            moved.start(kind).await.map_err(|e| {
+                format!(
+                    "Port {new_port} wurde gespeichert, aber {label} konnte nicht neu gestartet \
+                     werden und ist jetzt gestoppt: {e}"
+                )
+            })?;
+        }
+
+        Ok(())
     }
 
     /// Entfernt den Container eines Dienstes.
@@ -133,6 +267,7 @@ impl<'a> ServiceManager<'a> {
     /// * `kind` - Welcher Dienst entfernt werden soll.
     ///
     /// Idempotent: Ein nicht existierender Container erzeugt keinen Fehler.
+    /// Ein Container ohne Taurigon-Label wird nicht angefasst (Fehler).
     pub async fn remove(&self, kind: ServiceKind) -> EngineResult<()> {
         let name = kind.container_name();
         let status = self.engine.container_status(&name).await?;
@@ -141,6 +276,7 @@ impl<'a> ServiceManager<'a> {
         if status.state == ContainerState::NotFound {
             return Ok(());
         }
+        ensure_managed(self.engine, &name).await?;
 
         // force=true: entfernt auch einen laufenden Container in einem Schritt.
         self.engine.remove_container(&name, true).await
@@ -174,7 +310,7 @@ impl<'a> ServiceManager<'a> {
         Ok(ServiceStatusDto {
             id: kind.id().to_string(),
             state: state_to_str(status.state).to_string(),
-            host_port: kind.host_port(),
+            host_port: self.ports.service(kind),
         })
     }
 
@@ -191,7 +327,10 @@ impl<'a> ServiceManager<'a> {
 }
 
 /// Übersetzt [`ContainerState`] in die Frontend-Stringrepräsentation.
-fn state_to_str(state: ContainerState) -> &'static str {
+///
+/// Wird auch für die Web-Komponenten genutzt, damit alle Status-Strings
+/// identisch sind.
+pub(crate) fn state_to_str(state: ContainerState) -> &'static str {
     match state {
         ContainerState::Running => "running",
         ContainerState::Stopped => "stopped",

@@ -696,6 +696,9 @@ mod tests {
         async fn container_status(&self, _name: &str) -> EngineResult<ContainerStatus> {
             unimplemented!()
         }
+        async fn container_is_managed(&self, _name: &str) -> EngineResult<bool> {
+            unimplemented!()
+        }
         async fn image_exists(&self, _image: &str) -> EngineResult<bool> {
             unimplemented!()
         }

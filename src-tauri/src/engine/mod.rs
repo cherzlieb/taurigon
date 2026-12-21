@@ -35,6 +35,12 @@ pub const NETWORK_NAME: &str = "taurigon-net";
 /// fremde Container des Users unangetastet lassen.
 pub const MANAGED_LABEL: &str = "taurigon=true";
 
+/// Schlüssel von [`MANAGED_LABEL`] (für die Prüfung per `inspect`).
+const MANAGED_LABEL_KEY: &str = "taurigon";
+
+/// Wert von [`MANAGED_LABEL`].
+const MANAGED_LABEL_VALUE: &str = "true";
+
 // ============================================================================
 //  Fehler-Typen
 // ============================================================================
@@ -66,6 +72,16 @@ pub enum EngineError {
     /// Eine Eingabe hat die Validierung nicht bestanden.
     #[error("Ungültige Eingabe: {0}")]
     InvalidInput(String),
+
+    /// Ein benötigter Host-Port ist belegt. Enthält die fertige,
+    /// nutzerverständliche Meldung (siehe [`crate::ports::ensure_free`]).
+    #[error("{0}")]
+    PortInUse(String),
+
+    /// Ein Container mit Taurigon-Namen trägt nicht [`MANAGED_LABEL`] –
+    /// er gehört nicht uns und wird daher nicht verändert.
+    #[error("Container „{0}“ wurde nicht von Taurigon angelegt und wird nicht verändert.")]
+    NotManaged(String),
 }
 
 /// Bequemer Result-Alias für dieses Modul.
@@ -288,6 +304,14 @@ pub trait ContainerEngine: Send + Sync {
     /// Fragt den Status eines Containers ab.
     async fn container_status(&self, name: &str) -> EngineResult<ContainerStatus>;
 
+    /// Prüft, ob ein **existierender** Container [`MANAGED_LABEL`] trägt,
+    /// also von Taurigon angelegt wurde.
+    ///
+    /// # Errors
+    /// Engine-Fehler, wenn der Container nicht inspiziert werden kann (z. B.
+    /// weil er nicht existiert – vorher [`Self::container_status`] prüfen).
+    async fn container_is_managed(&self, name: &str) -> EngineResult<bool>;
+
     /// Prüft, ob ein Image lokal vorhanden ist.
     async fn image_exists(&self, image: &str) -> EngineResult<bool>;
 
@@ -328,6 +352,21 @@ pub fn create_engine(info: &SystemInfo) -> EngineResult<Box<dyn ContainerEngine>
     }
 }
 
+/// Bricht ab, wenn ein (existierender) Container nicht von Taurigon angelegt
+/// wurde – fremde Container mit gleichem Namen werden nie gestoppt oder
+/// entfernt.
+///
+/// # Errors
+/// [`EngineError::NotManaged`] mit verständlicher Meldung, oder ein
+/// Engine-Fehler, wenn die Prüfung selbst scheitert.
+pub async fn ensure_managed(engine: &dyn ContainerEngine, name: &str) -> EngineResult<()> {
+    if engine.container_is_managed(name).await? {
+        Ok(())
+    } else {
+        Err(EngineError::NotManaged(name.to_string()))
+    }
+}
+
 // ============================================================================
 //  Geteilte CLI-Logik (von Podman- und Docker-Engine genutzt)
 // ============================================================================
@@ -361,12 +400,52 @@ pub(crate) async fn run_cli(binary: &str, args: Vec<String>) -> EngineResult<Str
 
     if !output.status.success() {
         return Err(EngineError::CommandFailed {
-            command: format!("{binary} {}", args.join(" ")),
+            command: format!("{binary} {}", redact_args(&args)),
             stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
         });
     }
 
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// Gibt die Argumentliste für Fehlermeldungen aus, ohne Werte von
+/// Umgebungsvariablen (`-e KEY=VALUE` / `--env KEY=VALUE` / `--env=KEY=VALUE`
+/// → `KEY=***`) – dort stehen z. B. Datenbank-Passwörter.
+///
+/// Nur bei `run`/`create`: bei `exec` gehört `-e` nach dem Container-Namen
+/// zum Kommando im Container (z. B. `mariadb -e SQL`); dessen Fehler werden
+/// gesondert behandelt (siehe [`crate::database`]).
+fn redact_args(args: &[String]) -> String {
+    let redact_env = matches!(
+        args.first().map(String::as_str),
+        Some("run") | Some("create")
+    );
+    if !redact_env {
+        return args.join(" ");
+    }
+
+    let mask = |kv: &str| match kv.split_once('=') {
+        Some((key, _)) => format!("{key}=***"),
+        // Ohne `=` übernimmt die Engine den Wert vom Host – nichts zu maskieren.
+        None => kv.to_string(),
+    };
+
+    let mut out = Vec::with_capacity(args.len());
+    let mut next_is_env = false;
+    for arg in args {
+        if next_is_env {
+            out.push(mask(arg));
+            next_is_env = false;
+        } else if arg == "-e" || arg == "--env" {
+            out.push(arg.clone());
+            next_is_env = true;
+        } else if let Some(kv) = arg.strip_prefix("--env=") {
+            out.push(format!("--env={}", mask(kv)));
+        } else {
+            out.push(arg.clone());
+        }
+    }
+    out.join(" ")
 }
 
 /// Führt ein Kommando aus, ignoriert aber stdout und meldet nur Erfolg/Fehler.
@@ -490,6 +569,27 @@ pub(crate) async fn cli_container_status(
     Ok(ContainerStatus { state })
 }
 
+/// Prüft per `container inspect`, ob ein Container [`MANAGED_LABEL`] trägt
+/// (geteilte Implementierung, ohne Shell).
+///
+/// `index` auf eine fehlende Map-Position liefert bei Podman und Docker eine
+/// leere Ausgabe → nicht verwaltet.
+pub(crate) async fn cli_container_is_managed(binary: &str, name: &str) -> EngineResult<bool> {
+    let out = run_cli(binary, managed_label_args(name)).await?;
+    Ok(out.trim() == MANAGED_LABEL_VALUE)
+}
+
+/// Argumente für [`cli_container_is_managed`].
+fn managed_label_args(name: &str) -> Vec<String> {
+    vec![
+        "container".into(),
+        "inspect".into(),
+        "--format".into(),
+        format!("{{{{index .Config.Labels \"{MANAGED_LABEL_KEY}\"}}}}"),
+        name.into(),
+    ]
+}
+
 /// Übersetzt den rohen State-String der Engine in [`ContainerState`].
 fn parse_state(raw: &str) -> ContainerState {
     match raw {
@@ -571,7 +671,8 @@ mod tests {
         let root = std::path::Path::new("/tmp/taurigon-test");
         for kind in ServiceKind::ALL {
             for selinux in [false, true] {
-                let args = build_run_args(&kind.build_spec(root), selinux);
+                let args =
+                    build_run_args(&kind.build_spec(root, kind.default_host_port()), selinux);
                 let ports = values_of(&args, "-p");
                 assert!(!ports.is_empty(), "{kind:?} hat keinen Port");
                 for p in ports {
@@ -636,11 +737,72 @@ mod tests {
     fn catalog_db_volumes_get_private_relabel() {
         let root = std::path::Path::new("/tmp/taurigon-test");
         for kind in ServiceKind::ALL {
-            let args = build_run_args(&kind.build_spec(root), true);
+            let args = build_run_args(&kind.build_spec(root, kind.default_host_port()), true);
             for v in values_of(&args, "-v") {
                 assert!(v.ends_with(":Z"), "{kind:?}: {v:?}");
             }
         }
+    }
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn redact_masks_env_values_of_run() {
+        let spec = ContainerSpec::new("taurigon-mariadb", "img")
+            .with_env("MARIADB_ROOT_PASSWORD", "geheim")
+            .with_env("URL", "a=b=c");
+        let shown = redact_args(&build_run_args(&spec, false));
+        assert!(!shown.contains("geheim"), "{shown}");
+        assert!(!shown.contains("a=b=c"), "{shown}");
+        assert!(shown.contains("-e MARIADB_ROOT_PASSWORD=***"), "{shown}");
+        assert!(shown.contains("-e URL=***"), "{shown}");
+        // Alles andere bleibt lesbar.
+        assert!(shown.contains("--name taurigon-mariadb"), "{shown}");
+        assert!(shown.ends_with(" img"), "{shown}");
+    }
+
+    #[test]
+    fn redact_handles_long_forms_and_passthrough() {
+        let shown = redact_args(&strings(&[
+            "create",
+            "--env",
+            "PW=x1",
+            "--env=TOKEN=x2",
+            "-e",
+            "HOME",
+            "img",
+        ]));
+        assert_eq!(shown, "create --env PW=*** --env=TOKEN=*** -e HOME img");
+    }
+
+    #[test]
+    fn redact_leaves_other_commands_untouched() {
+        // Bei exec ist -e Teil des Kommandos im Container.
+        let args = strings(&["exec", "c", "mariadb", "-e", "SELECT 1=1"]);
+        assert_eq!(redact_args(&args), args.join(" "));
+        let args = strings(&["rm", "-f", "taurigon-redis"]);
+        assert_eq!(redact_args(&args), "rm -f taurigon-redis");
+        assert_eq!(redact_args(&[]), "");
+    }
+
+    #[test]
+    fn managed_label_parts_match_label() {
+        assert_eq!(
+            format!("{MANAGED_LABEL_KEY}={MANAGED_LABEL_VALUE}"),
+            MANAGED_LABEL
+        );
+        assert_eq!(
+            managed_label_args("taurigon-proxy"),
+            [
+                "container",
+                "inspect",
+                "--format",
+                "{{index .Config.Labels \"taurigon\"}}",
+                "taurigon-proxy"
+            ]
+        );
     }
 
     #[test]

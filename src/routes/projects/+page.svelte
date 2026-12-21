@@ -10,11 +10,14 @@
     openInEditor,
     webRunning,
     webBusy,
+    proxyPort,
     loadWebStatus,
+    loadProxyPort,
     startWeb,
     stopWeb,
     openProject,
   } from "#lib/stores/projects";
+  import { webStackLocked } from "#lib/stores/services";
   import { editorCommand } from "#lib/stores/settings";
   import Select from "#lib/components/Select.svelte";
   import Terminal from "#lib/components/Terminal.svelte";
@@ -85,7 +88,7 @@
 
   onMount(async () => {
     await ensureProjects();
-    await loadWebStatus();
+    await Promise.all([loadWebStatus(), loadProxyPort()]);
   });
 </script>
 
@@ -112,7 +115,9 @@
         <p class="text-sm font-medium">
           Webserver {$webRunning ? "läuft" : "gestoppt"}
         </p>
-        <p class="text-xs text-gray-500">Nginx-Proxy auf Port 8080</p>
+        <p class="text-xs text-gray-500">
+          Nginx-Proxy{$proxyPort ? ` auf Port ${$proxyPort}` : ""}
+        </p>
       </div>
     </div>
     {#if $webRunning}
@@ -121,7 +126,7 @@
                text-sm font-medium text-status-stopped transition
                hover:bg-status-stopped/20 disabled:opacity-50"
         on:click={stopWeb}
-        disabled={$webBusy}
+        disabled={$webStackLocked}
       >
         <Power size={15} /> Stoppen
       </button>
@@ -131,7 +136,7 @@
                text-sm font-medium text-status-running transition
                hover:bg-status-running/20 disabled:opacity-50"
         on:click={startWeb}
-        disabled={$webBusy}
+        disabled={$webStackLocked}
       >
         <Power size={15} /> {$webBusy ? "Startet …" : "Starten"}
       </button>

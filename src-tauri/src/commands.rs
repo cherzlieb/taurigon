@@ -8,6 +8,7 @@ use tauri::State;
 
 use crate::database::{DatabaseManager, DbKind};
 use crate::engine::{create_engine, NETWORK_NAME};
+use crate::ports::{self, EffectivePorts, PortTarget};
 use crate::projects::model::Project;
 use crate::projects::ProjectManager;
 use crate::services::catalog::{ServiceInfoDto, ServiceKind};
@@ -15,7 +16,19 @@ use crate::services::{ServiceManager, ServiceStatusDto};
 use crate::state::AppState;
 use crate::system::inspector::SystemInfoDto;
 use crate::terminal::TerminalManager;
-use crate::web::{catalog::PROXY_HTTP_PORT, WebManager};
+use crate::web::catalog::WebComponent;
+use crate::web::{WebComponentInfo, WebManager};
+
+/// Lädt die effektiven Host-Ports (kurzer, synchroner DB-Zugriff – der
+/// Guard wird hier wieder freigegeben, also nie über `.await` gehalten).
+fn load_ports(state: &AppState) -> Result<EffectivePorts, String> {
+    EffectivePorts::load(&state.db())
+}
+
+/// Speichert einen Port-Override (kurzer, synchroner DB-Zugriff).
+fn save_port(state: &AppState, target: PortTarget, port: u16) -> Result<(), String> {
+    ports::save_override(&state.db(), target, port)
+}
 
 // ============================================================================
 //  System
@@ -46,10 +59,15 @@ pub async fn cmd_ensure_network(state: State<'_, AppState>) -> Result<String, St
 //  Dienste
 // ============================================================================
 
-/// Liefert die statische Liste aller verfügbaren Dienste (Metadaten).
+/// Liefert die Liste aller verfügbaren Dienste (Metadaten inkl. effektivem
+/// Host-Port).
 #[tauri::command]
-pub fn cmd_list_services() -> Vec<ServiceInfoDto> {
-    ServiceKind::ALL.into_iter().map(Into::into).collect()
+pub fn cmd_list_services(state: State<'_, AppState>) -> Result<Vec<ServiceInfoDto>, String> {
+    let ports = load_ports(&state)?;
+    Ok(ServiceKind::ALL
+        .into_iter()
+        .map(|kind| ServiceInfoDto::new(kind, ports.service(kind)))
+        .collect())
 }
 
 /// Liefert den Laufzeitstatus aller Dienste.
@@ -59,7 +77,7 @@ pub async fn cmd_service_status_all(
 ) -> Result<Vec<ServiceStatusDto>, String> {
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
-    let manager = ServiceManager::new(engine.as_ref());
+    let manager = ServiceManager::new(engine.as_ref(), load_ports(&state)?);
     manager.status_all().await.map_err(|e| e.to_string())
 }
 
@@ -71,9 +89,10 @@ pub async fn cmd_start_service(
 ) -> Result<(), String> {
     let kind = ServiceKind::from_id(&service_id)
         .ok_or_else(|| format!("Unbekannter Dienst: {service_id}"))?;
+    let _ops = state.lock_ops().await;
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
-    let manager = ServiceManager::new(engine.as_ref());
+    let manager = ServiceManager::new(engine.as_ref(), load_ports(&state)?);
     manager.start(kind).await.map_err(|e| e.to_string())
 }
 
@@ -85,9 +104,10 @@ pub async fn cmd_stop_service(
 ) -> Result<(), String> {
     let kind = ServiceKind::from_id(&service_id)
         .ok_or_else(|| format!("Unbekannter Dienst: {service_id}"))?;
+    let _ops = state.lock_ops().await;
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
-    let manager = ServiceManager::new(engine.as_ref());
+    let manager = ServiceManager::new(engine.as_ref(), load_ports(&state)?);
     manager.stop(kind).await.map_err(|e| e.to_string())
 }
 
@@ -99,9 +119,10 @@ pub async fn cmd_restart_service(
 ) -> Result<(), String> {
     let kind = ServiceKind::from_id(&service_id)
         .ok_or_else(|| format!("Unbekannter Dienst: {service_id}"))?;
+    let _ops = state.lock_ops().await;
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
-    let manager = ServiceManager::new(engine.as_ref());
+    let manager = ServiceManager::new(engine.as_ref(), load_ports(&state)?);
     manager.restart(kind).await.map_err(|e| e.to_string())
 }
 
@@ -114,9 +135,10 @@ pub async fn cmd_remove_service(
 ) -> Result<(), String> {
     let kind = ServiceKind::from_id(&service_id)
         .ok_or_else(|| format!("Unbekannter Dienst: {service_id}"))?;
+    let _ops = state.lock_ops().await;
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
-    let manager = ServiceManager::new(engine.as_ref());
+    let manager = ServiceManager::new(engine.as_ref(), load_ports(&state)?);
     if delete_data {
         manager
             .remove_with_data(kind)
@@ -125,6 +147,44 @@ pub async fn cmd_remove_service(
     } else {
         manager.remove(kind).await.map_err(|e| e.to_string())
     }
+}
+
+/// Ändert den Host-Port eines Dienstes.
+///
+/// Ablauf: Port prüfen → Container sauber stoppen/entfernen (Daten bleiben)
+/// → Port speichern → lief der Dienst vorher, mit neuem Port neu erzeugen und
+/// starten (siehe [`ServiceManager::change_port`], inkl. Wiederherstellung
+/// bei Teilfehlern). Gleicher Port wie bisher: nichts zu tun.
+///
+/// Prüfung und Speichern laufen unter der Lebenszyklus-Sperre, damit zwei
+/// parallele Wechsel nicht denselben Port vergeben.
+///
+/// # Arguments
+/// * `service_id` - "mariadb" | "postgres" | "redis".
+/// * `port`       - Gewünschter Port (1024–65535).
+#[tauri::command]
+pub async fn cmd_set_service_port(
+    state: State<'_, AppState>,
+    service_id: String,
+    port: i64,
+) -> Result<(), String> {
+    let kind = ServiceKind::from_id(&service_id)
+        .ok_or_else(|| format!("Unbekannter Dienst: {service_id}"))?;
+    let target = PortTarget::Service(kind);
+    let _ops = state.lock_ops().await;
+
+    let current = load_ports(&state)?;
+    let port = ports::validate_port(target, port, &current, ports::is_port_free)?;
+    if port == current.get(target) {
+        return Ok(());
+    }
+
+    let info = state.system_info().await;
+    let engine = create_engine(&info).map_err(|e| e.to_string())?;
+
+    ServiceManager::new(engine.as_ref(), current)
+        .change_port(kind, port, |p| save_port(&state, target, p))
+        .await
 }
 
 // ============================================================================
@@ -164,6 +224,9 @@ pub async fn cmd_delete_project(
     id: i64,
     delete_files: bool,
 ) -> Result<(), String> {
+    // Fasst den Web-Stack an (vHost + Reload) → Lebenszyklus-Sperre.
+    let _ops = state.lock_ops().await;
+
     // Namen für vHost-Cleanup ermitteln, dann löschen (synchroner DB-Block).
     let name = {
         let conn = state.db();
@@ -239,6 +302,8 @@ pub fn cmd_open_in_editor(path: String, editor_command: String) -> Result<(), St
 /// Startet die Web-Umgebung (Proxy + benötigte PHP-FPM + vHosts).
 #[tauri::command]
 pub async fn cmd_start_web(state: State<'_, AppState>) -> Result<(), String> {
+    let _ops = state.lock_ops().await;
+
     // Projekte holen (kurzer, synchroner DB-Zugriff).
     let projects = {
         let conn = state.db();
@@ -247,13 +312,17 @@ pub async fn cmd_start_web(state: State<'_, AppState>) -> Result<(), String> {
 
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
+    let proxy_port = load_ports(&state)?.proxy();
     let web = WebManager::new(engine.as_ref());
-    web.start(&projects).await.map_err(|e| e.to_string())
+    web.start(&projects, proxy_port)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Stoppt die Web-Umgebung (Proxy + alle PHP-FPM).
 #[tauri::command]
 pub async fn cmd_stop_web(state: State<'_, AppState>) -> Result<(), String> {
+    let _ops = state.lock_ops().await;
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
     let web = WebManager::new(engine.as_ref());
@@ -272,6 +341,8 @@ pub async fn cmd_web_status(state: State<'_, AppState>) -> Result<bool, String> 
 /// Lädt die vHost-Konfiguration neu (nach Projekt-Änderungen).
 #[tauri::command]
 pub async fn cmd_reload_web(state: State<'_, AppState>) -> Result<(), String> {
+    // Kann PHP-FPM-Container anlegen → Lebenszyklus-Sperre.
+    let _ops = state.lock_ops().await;
     let projects = {
         let conn = state.db();
         ProjectManager::new(&conn).list()?
@@ -297,10 +368,83 @@ pub fn cmd_open_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Liefert den Proxy-HTTP-Port (für die URL-Konstruktion im Frontend).
+/// Liefert den effektiven Proxy-HTTP-Port (für die URL-Konstruktion im
+/// Frontend).
 #[tauri::command]
-pub fn cmd_proxy_port() -> u16 {
-    PROXY_HTTP_PORT
+pub fn cmd_proxy_port(state: State<'_, AppState>) -> Result<u16, String> {
+    Ok(load_ports(&state)?.proxy())
+}
+
+/// Ändert den Host-Port des Nginx-Proxys.
+///
+/// Ablauf: Port prüfen → Proxy-Container entfernen → Port speichern → lief
+/// der Proxy vorher, Web-Umgebung mit neuem Port erneut starten (siehe
+/// [`WebManager::change_proxy_port`], inkl. Wiederherstellung bei
+/// Teilfehlern). Gleicher Port wie bisher: nichts zu tun.
+///
+/// Läuft komplett unter der Lebenszyklus-Sperre, damit z. B. ein paralleles
+/// „Webserver starten“ den Proxy nicht mit dem alten Port neu anlegt.
+///
+/// # Arguments
+/// * `port` - Gewünschter Port (1024–65535).
+#[tauri::command]
+pub async fn cmd_set_proxy_port(state: State<'_, AppState>, port: i64) -> Result<(), String> {
+    let target = PortTarget::Proxy;
+    let _ops = state.lock_ops().await;
+
+    let current = load_ports(&state)?;
+    let port = ports::validate_port(target, port, &current, ports::is_port_free)?;
+    if port == current.get(target) {
+        return Ok(());
+    }
+
+    // Projekte für den Neustart vorab holen (kurzer, synchroner DB-Zugriff).
+    let projects = {
+        let conn = state.db();
+        ProjectManager::new(&conn).list()?
+    };
+
+    let info = state.system_info().await;
+    let engine = create_engine(&info).map_err(|e| e.to_string())?;
+    WebManager::new(engine.as_ref())
+        .change_proxy_port(&projects, current.get(target), port, |p| {
+            save_port(&state, target, p)
+        })
+        .await
+}
+
+/// Listet alle Web-Komponenten (Proxy + PHP-FPM) mit Status.
+#[tauri::command]
+pub async fn cmd_list_web_components(
+    state: State<'_, AppState>,
+) -> Result<Vec<WebComponentInfo>, String> {
+    let proxy_port = load_ports(&state)?.proxy();
+    let info = state.system_info().await;
+    let engine = create_engine(&info).map_err(|e| e.to_string())?;
+    let web = WebManager::new(engine.as_ref());
+    web.components(proxy_port).await.map_err(|e| e.to_string())
+}
+
+/// Entfernt den Container einer Web-Komponente (Konfiguration und
+/// Projektdateien bleiben erhalten). Nicht vorhanden → kein Fehler.
+///
+/// # Arguments
+/// * `id` - "proxy" | "php82" | "php83" | "php84".
+#[tauri::command]
+pub async fn cmd_remove_web_component(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    let component =
+        WebComponent::from_id(&id).ok_or_else(|| format!("Unbekannte Web-Komponente: {id}"))?;
+    let _ops = state.lock_ops().await;
+    let info = state.system_info().await;
+    let engine = create_engine(&info).map_err(|e| e.to_string())?;
+    let web = WebManager::new(engine.as_ref());
+    web.remove_component(component)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 // ============================================================================

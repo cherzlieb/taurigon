@@ -33,7 +33,10 @@ pub fn open_and_migrate() -> Result<Connection, String> {
 }
 
 /// Führt das Schema-Setup aus (idempotent via `IF NOT EXISTS`).
-fn migrate(conn: &Connection) -> Result<(), String> {
+///
+/// `port_overrides` enthält vom Nutzer gesetzte Host-Ports (Schlüssel siehe
+/// [`crate::ports::PortTarget::key`]); ohne Eintrag gilt der Standard-Port.
+pub(crate) fn migrate(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS projects (
             id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -43,6 +46,10 @@ fn migrate(conn: &Connection) -> Result<(), String> {
             php_version   TEXT,
             path          TEXT NOT NULL,
             created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS port_overrides (
+            key   TEXT PRIMARY KEY,
+            port  INTEGER NOT NULL
         );",
     )
     .map_err(|e| format!("Migration fehlgeschlagen: {e}"))

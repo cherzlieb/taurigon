@@ -33,6 +33,8 @@ Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 - ⬜ Terminal-Politur
 - ⬜ Erweiterte Einstellungen
 - ✅ Bessere Lösch-Dialoge
+- ✅ Ports pro Dienst anpassbar (inkl. Belegt-Prüfung)
+- ✅ Web-Stack-Komponenten einzeln entfernen
 
 ## Step 3 – Projekt-Templates ⬜
 

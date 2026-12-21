@@ -83,8 +83,11 @@ impl ServiceKind {
         }
     }
 
-    /// Der Host-Port (im Bereich 8000–8999 gemäß Konzept).
-    pub fn host_port(&self) -> u16 {
+    /// Der Standard-Host-Port (im Bereich 8000–8999 gemäß Konzept).
+    ///
+    /// Gilt nur, solange der Nutzer keinen eigenen Port gesetzt hat – den
+    /// tatsächlich genutzten Port liefert [`crate::ports::EffectivePorts`].
+    pub fn default_host_port(&self) -> u16 {
         match self {
             ServiceKind::MariaDB => 8306,
             ServiceKind::Postgres => 8432,
@@ -106,16 +109,17 @@ impl ServiceKind {
     /// # Arguments
     /// * `data_root` - Basisverzeichnis für persistente Daten
     ///   (typischerweise `~/.local/share/taurigon/volumes`).
+    /// * `host_port` - Effektiver Host-Port (Standard oder Nutzer-Override).
     ///
     /// # Returns
     /// Eine startfertige Spezifikation inkl. Port, Volume und Standard-Env.
-    pub fn build_spec(&self, data_root: &Path) -> ContainerSpec {
+    pub fn build_spec(&self, data_root: &Path, host_port: u16) -> ContainerSpec {
         // Persistenz-Verzeichnis pro Dienst: <data_root>/<id>
         let host_volume = data_root.join(self.id());
         let host_volume_str = host_volume.to_string_lossy().to_string();
 
         let base = ContainerSpec::new(self.container_name(), self.image())
-            .with_port(self.host_port(), self.container_port())
+            .with_port(host_port, self.container_port())
             .with_restart(RestartPolicy::UnlessStopped);
 
         match self {
@@ -148,17 +152,22 @@ pub struct ServiceInfoDto {
     pub name: String,
     /// Verwendetes Image.
     pub image: String,
-    /// Host-Port.
+    /// Effektiver Host-Port (Standard oder vom Nutzer gesetzt).
     pub host_port: u16,
 }
 
-impl From<ServiceKind> for ServiceInfoDto {
-    fn from(kind: ServiceKind) -> Self {
+impl ServiceInfoDto {
+    /// Baut die Beschreibung eines Dienstes mit seinem effektiven Port.
+    ///
+    /// # Arguments
+    /// * `kind`      - Der Dienst.
+    /// * `host_port` - Effektiver Host-Port (siehe [`crate::ports::EffectivePorts`]).
+    pub fn new(kind: ServiceKind, host_port: u16) -> Self {
         ServiceInfoDto {
             id: kind.id().to_string(),
             name: kind.display_name().to_string(),
             image: kind.image().to_string(),
-            host_port: kind.host_port(),
+            host_port,
         }
     }
 }

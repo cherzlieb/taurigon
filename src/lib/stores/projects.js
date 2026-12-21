@@ -116,6 +116,20 @@ export async function openInEditor(path, editorCommand) {
 export const webRunning = writable(false);
 /** Web-Aktion in Arbeit? */
 export const webBusy = writable(false);
+/**
+ * Effektiver Port des Nginx-Proxys (`null`, solange unbekannt).
+ * @type {import("svelte/store").Writable<number | null>}
+ */
+export const proxyPort = writable(null);
+
+/** Fragt den effektiven Proxy-Port ab. */
+export async function loadProxyPort() {
+  try {
+    proxyPort.set(/** @type {number} */ (await invoke("cmd_proxy_port")));
+  } catch (e) {
+    console.error("Proxy-Port laden fehlgeschlagen:", e);
+  }
+}
 
 /** Fragt den Web-Status ab. */
 export async function loadWebStatus() {
@@ -163,6 +177,7 @@ export async function openProject(domain) {
       await startWeb();
     }
     const port = /** @type {number} */ (await invoke("cmd_proxy_port"));
+    proxyPort.set(port);
     await invoke("cmd_open_url", { url: `http://${domain}:${port}` });
   } catch (e) {
     alert(`Projekt konnte nicht geöffnet werden:\n${e}`);

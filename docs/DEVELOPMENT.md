@@ -76,6 +76,7 @@ nacheinander:
 | Rust-Formatierung | `cargo fmt --check` |
 | Rust-Linting (Warnungen sind Fehler) | `cargo clippy --all-targets -- -D warnings` |
 | Rust-Unit-Tests | `cargo test` |
+| Frontend-Tests (Stores) | `bun test src/lib/stores/` |
 | Frontend-Build | `bun run build` |
 
 Die Cargo-Befehle laufen in `src-tauri/`. Vor jedem Commit sollte
@@ -107,6 +108,13 @@ mod tests {
 ```
 
 Ausführen mit `cargo test` in `src-tauri/` (oder über `bun run check`).
+
+Frontend-Tests stehen als `*.test.js` neben dem getesteten Store in
+`src/lib/stores/` (z. B. `dialog.test.js`, `port.test.js`). Sie nutzen
+`node:test` und `node:assert/strict`, kein zusätzliches Test-Framework.
+Tauri-Aufrufe lassen sich so nicht testen; reine Logik gehört deshalb in
+eigene Dateien ohne `invoke` (wie `port.js`). Ausführen mit
+`bun test src/lib/stores/` (oder über `bun run check`).
 
 ---
 
@@ -158,7 +166,8 @@ in `src/app.css`, z. B. `--color-status-paused: #a855f7;` ergibt die Klassen
 2. **Engine-agnostisch** – neue Features arbeiten gegen das `ContainerEngine`-Trait, nie direkt gegen Podman/Docker.
 3. **Rootless zuerst** – jede neue Funktion muss ohne Root auskommen (oder den Root-Bedarf klar dokumentieren).
 4. **Eingaben per Allowlist prüfen, keine Shell** – Werte aus dem Frontend, die in Container-Befehle, SQL, Dateinamen oder Nginx-Configs einfließen, werden im Backend gegen eine Allowlist geprüft (Beispiele: `validate_name` in `projects/mod.rs`, `validate_ident` in `database/mod.rs`). Befehle werden als Argument-Liste übergeben, nie als Shell-String.
-5. **Nur lokal erreichbar** – Container-Ports werden ausschließlich an `127.0.0.1` gebunden (`PUBLISH_HOST` in `engine/mod.rs`).
+5. **Nur lokal erreichbar** – Container-Ports werden ausschließlich an `127.0.0.1` gebunden (`PUBLISH_HOST` in `engine/mod.rs`). Host-Ports immer über `EffectivePorts` (`ports/mod.rs`) ermitteln, nie fest eintragen – der Nutzer kann sie ändern.
+6. **Container-Aktionen sperren** – Commands, die Container anlegen, starten, stoppen oder entfernen, holen sich zuerst `state.lock_ops().await` und halten den Guard bis zum Ende. Nicht verschachteln (der Lock ist nicht reentrant). Vor dem Entfernen `ensure_managed` aufrufen, damit nur Container mit dem Label `taurigon=true` angefasst werden.
 
 Siehe [ARCHITECTURE.md](ARCHITECTURE.md) für Details.
 
@@ -184,9 +193,11 @@ impl ServiceManager<'_> {
 // 2. Wrapper in commands.rs
 #[tauri::command]
 pub async fn cmd_beispiel(state: State<'_, AppState>) -> Result<String, String> {
+    // Nur bei Container-Aktionen (anlegen/starten/stoppen/entfernen) nötig.
+    let _ops = state.lock_ops().await;
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
-    let manager = ServiceManager::new(engine.as_ref());
+    let manager = ServiceManager::new(engine.as_ref(), load_ports(&state)?);
     manager.beispiel().await.map_err(|e| e.to_string())
 }
 
@@ -215,8 +226,9 @@ Der JSDoc-Cast in Klammern ersetzt das frühere TypeScript-Generic
 Dienste sind im `ServiceKind`-Enum in `src-tauri/src/services/catalog.rs` definiert. Um einen neuen hinzuzufügen:
 
 1. Variante zum `ServiceKind`-Enum ergänzen.
-2. In `ALL`, `id()`, `from_id()`, `display_name()`, `container_name()`, `image()`, `host_port()`, `container_port()` und `build_spec()` behandeln.
-3. Fertig – die UI listet den Dienst automatisch.
+2. In `ALL`, `id()`, `from_id()`, `display_name()`, `container_name()`, `image()`, `default_host_port()`, `container_port()` und `build_spec()` behandeln.
+3. In `src-tauri/src/ports/mod.rs` das neue Port-Ziel in `PortTarget::ALL` und `index()` aufnehmen und die Array-Größe von `EffectivePorts` anpassen. Der Standard-Port darf mit keinem anderen Dienst und nicht mit dem Proxy (8080) kollidieren.
+4. Fertig – die UI listet den Dienst automatisch, inklusive Port-Editor.
 
 ---
 

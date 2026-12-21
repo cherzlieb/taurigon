@@ -38,11 +38,14 @@ eine aufgeräumte grafische Oberfläche.
 - **Dienstverwaltung** – MariaDB, PostgreSQL, Redis: starten, stoppen,
   neustarten, entfernen – alles per Klick
 - **Status-Monitoring** – farbige Live-Indikatoren, Port-Anzeige
+- **Anpassbare Ports** – Host-Port jedes Dienstes und des Proxys direkt auf
+  der Dienste-Seite ändern; belegte Ports werden vorher erkannt
 - **Datenpersistenz** – Volumes überleben Container-Neustarts
 - **Projektverwaltung** – PHP-/statische Projekte anlegen, im Editor oder
   Browser öffnen
-- **Web-Stack** – Nginx-Reverse-Proxy für `.localhost`-Domains (Port 8080),
-  geteilte PHP-FPM-Container (8.2 / 8.3 / 8.4)
+- **Web-Stack** – Nginx-Reverse-Proxy für `.localhost`-Domains (Standard-Port
+  8080, anpassbar), geteilte PHP-FPM-Container (8.2 / 8.3 / 8.4); auf der
+  Dienste-Seite mit Status, Start/Stopp und Entfernen einzelner Komponenten
 - **Datenbank-Wizard** – Datenbanken und Benutzer in MariaDB/PostgreSQL anlegen
 - **Integriertes Terminal** – Shell im Projektverzeichnis
 - **Moderne UI** – Dark/Light-Theme, wählbare Akzentfarben, Vektor-Icons
@@ -115,7 +118,7 @@ bun run tauri dev
 |---|---|
 | `bun run tauri dev` | App im Dev-Modus starten |
 | `bun run tauri build` | Produktions-Build |
-| `bun run check` | Alle Prüfungen: `cargo fmt --check`, `cargo clippy`, `cargo test`, Frontend-Build |
+| `bun run check` | Alle Prüfungen: `cargo fmt --check`, `cargo clippy`, `cargo test`, `bun test`, Frontend-Build |
 
 Details, Code-Konventionen und Tests in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
@@ -125,10 +128,14 @@ Details, Code-Konventionen und Tests in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.m
 
 Taurigon ist ein Werkzeug für die **lokale Entwicklung**:
 
-- **Nur lokal erreichbar** – alle Container-Ports (MariaDB 8306,
-  PostgreSQL 8432, Redis 8379, Proxy 8080) werden ausschließlich an
-  `127.0.0.1` gebunden und sind aus dem Netzwerk nicht erreichbar. Sie
-  antworten nur über IPv4-Loopback (`127.0.0.1`), nicht über `::1`.
+- **Nur lokal erreichbar** – alle Container-Ports (Standard: MariaDB 8306,
+  PostgreSQL 8432, Redis 8379, Proxy 8080; auf der Dienste-Seite
+  anpassbar, 1024–65535) werden ausschließlich an `127.0.0.1` gebunden und
+  sind aus dem Netzwerk nicht erreichbar. Sie antworten nur über
+  IPv4-Loopback (`127.0.0.1`), nicht über `::1`.
+- **Fremde Container bleiben unangetastet** – entfernt oder für einen
+  Port-Wechsel neu erzeugt werden nur Container mit dem Label
+  `taurigon=true`.
 - **Standardpasswörter nur für die Entwicklung** – MariaDB (`root`/`root`) und
   PostgreSQL (`postgres`/`postgres`) laufen mit festen Standardzugängen, Redis
   ohne Passwort. Für Produktivdaten oder öffentlich erreichbare Systeme ist

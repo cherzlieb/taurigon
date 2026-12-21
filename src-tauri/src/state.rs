@@ -3,6 +3,7 @@
 //! Zentraler, von Tauri verwalteter Zustand:
 //! - Gecachte [`SystemInfo`] (async Mutex, wird lazy befüllt)
 //! - SQLite-Verbindung (sync Mutex, da rusqlite synchron ist)
+//! - Sperre für Container-Lebenszyklus-Aktionen (async Mutex)
 
 use std::sync::Mutex as StdMutex;
 use std::time::Instant;
@@ -22,6 +23,10 @@ pub struct AppState {
     /// SQLite-Verbindung (sync Mutex – rusqlite-Operationen sind synchron
     /// und werden nie über einen await-Punkt hinweg gehalten).
     db: StdMutex<Connection>,
+    /// Serialisiert alle verändernden Container-Lebenszyklus-Aktionen
+    /// (Start/Stopp/Entfernen, Port-Wechsel, Web-Stack). Siehe
+    /// [`AppState::lock_ops`].
+    ops_lock: Mutex<()>,
 }
 
 impl AppState {
@@ -39,7 +44,22 @@ impl AppState {
         Self {
             info: Mutex::new(None),
             db: StdMutex::new(conn),
+            ops_lock: Mutex::new(()),
         }
+    }
+
+    /// Sperrt Container-Lebenszyklus-Aktionen für die Dauer des Guards.
+    ///
+    /// Jeder verändernde Command hält den Guard über seine **gesamte**
+    /// Laufzeit (inkl. Lesen der Ports aus der DB), damit z. B. zwei
+    /// parallele Port-Wechsel nicht denselben Port speichern oder ein
+    /// „Webserver starten“ den Proxy mitten im Port-Wechsel mit dem alten
+    /// Port neu anlegt. Lesende Commands (Listen/Status) sperren nicht.
+    ///
+    /// **Wichtig:** Nicht verschachteln – ein gesperrter Command darf keinen
+    /// anderen gesperrten Command aufrufen (der Mutex ist nicht reentrant).
+    pub async fn lock_ops(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.ops_lock.lock().await
     }
 
     /// Liefert eine Kopie der aktuellen Systeminfo. Beim ersten Aufruf

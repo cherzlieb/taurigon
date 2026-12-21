@@ -6,6 +6,7 @@ mod commands;
 mod database;
 mod db;
 mod engine;
+mod ports;
 mod projects;
 mod services;
 mod state;
@@ -48,6 +49,7 @@ fn main() {
             commands::cmd_stop_service,
             commands::cmd_restart_service,
             commands::cmd_remove_service,
+            commands::cmd_set_service_port,
             commands::cmd_list_projects,
             commands::cmd_create_project,
             commands::cmd_delete_project,
@@ -58,6 +60,9 @@ fn main() {
             commands::cmd_reload_web,
             commands::cmd_open_url,
             commands::cmd_proxy_port,
+            commands::cmd_set_proxy_port,
+            commands::cmd_list_web_components,
+            commands::cmd_remove_web_component,
             commands::cmd_terminal_open,
             commands::cmd_terminal_write,
             commands::cmd_terminal_resize,
