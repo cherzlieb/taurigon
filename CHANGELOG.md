@@ -65,11 +65,22 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
   lassen sich per Checkbox auswählen und gemeinsam löschen (eine Rückfrage,
   optional inkl. Dateien; ein Fehler bei einem Projekt bricht den Rest nicht ab)
 - Dashboard: Schnellstatus (laufende Dienste, Web-Stack, Projektanzahl)
+- **Neuer Reiter „Logs“:** Die Logs beliebig vieler Container (Datendienste
+  und Web-Stack) lassen sich zusammen anzeigen, zeitlich zusammengeführt und
+  je Quelle farbig gekennzeichnet. Auswahl per Schaltflächen (merkt sich die
+  letzte Auswahl; „Laufende“, „Alle“, „Keine“), Zeilenzahl (100–1000), Suche,
+  Live-Modus (alle 3 s) und „Alles kopieren“
 - Toast-Meldungen (`Toaster.svelte`, Store `toast.js`) statt `alert()`;
   gemeinsame Bausteine `StatusBadge`, `CopyButton`, `EmptyState`
 
 ### Geändert
 
+- **Nginx einzeln starten startet kein PHP-FPM mehr:** Nur „Web-Stack
+  starten“ (und „Öffnen“ bei einem Projekt) startet zusätzlich die benötigten
+  PHP-FPM-Container. Läuft der Proxy ohne das PHP-FPM eines Projekts, liefert
+  das Projekt eine 503-Seite („PHP-FPM 8.6 ist nicht gestartet“); Nginx
+  startet trotzdem. Beim Start, Stopp oder Neustart einzelner PHP-FPM-
+  Container werden die vHosts neu geschrieben und Nginx lädt neu
 - Lösch-Abfragen für Dienste, Projekte und Datenbanken nutzen den neuen
   Dialog statt verketteter `confirm()`-Aufrufe. Bei Diensten und Projekten
   gibt es eine Checkbox „Persistente Daten ebenfalls löschen“ bzw.
@@ -83,6 +94,12 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ### Behoben
 
+- **Lange Ladezeiten unter WSL:** Jeder Podman-Aufruf dauerte 2–4 Sekunden,
+  weil Podman beim Start neun OCI-Runtimes im `PATH` sucht und der
+  angehängte Windows-`PATH` (`/mnt/c/...`) dabei sehr langsam ist. Engine-
+  Aufrufe laufen unter WSL jetzt mit bereinigtem `PATH` (`system/path.rs`;
+  das Verzeichnis von `podman`/`docker` bleibt erhalten) und brauchen
+  ca. 0,03 Sekunden. Auf normalem Linux ändert sich nichts
 - Beim Scrollen bis zum Listenende rutschte die ganze Oberfläche (Sidebar
   inkl.) nach oben: Das Dokument selbst war scrollbar. Gescrollt wird jetzt
   nur noch im Inhaltsbereich

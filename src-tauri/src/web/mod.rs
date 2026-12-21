@@ -91,7 +91,7 @@ impl<'a> WebManager<'a> {
 
         // 1. Config-Verzeichnis anlegen + vHosts schreiben.
         self.ensure_dirs();
-        self.write_all_vhosts(projects)?;
+        self.write_all_vhosts(projects, None)?;
 
         // 2. Benötigte PHP-Versionen ermitteln und starten.
         let needed = needed_php_versions(projects);
@@ -212,22 +212,68 @@ impl<'a> WebManager<'a> {
         projects: &[Project],
         proxy_port: u16,
     ) -> EngineResult<()> {
+        self.engine.ensure_network().await?;
+        self.ensure_dirs();
         match component {
-            WebComponent::Proxy => self.start(projects, proxy_port).await,
-            WebComponent::Php(version) => {
-                self.engine.ensure_network().await?;
-                self.ensure_dirs();
-                self.ensure_php(version).await?;
-                self.reload_proxy_if_running().await;
+            WebComponent::Proxy => {
+                // Nur den Proxy starten. PHP-Projekte, deren PHP-FPM nicht
+                // läuft, bekommen eine 503-Seite (Nginx startet sonst nicht,
+                // weil er den PHP-Container beim Start auflösen muss).
+                self.write_all_vhosts(projects, Some(&self.running_php_versions().await?))?;
+                let was_running = self.is_running().await?;
+                self.ensure_proxy(proxy_port).await?;
+                if was_running {
+                    self.reload_proxy_if_running().await;
+                }
                 Ok(())
             }
+            WebComponent::Php(version) => {
+                self.ensure_php(version).await?;
+                self.sync_vhosts(projects).await
+            }
         }
+    }
+
+    /// Schreibt die vHosts passend zu den laufenden PHP-FPM-Containern neu
+    /// und lädt Nginx neu, falls der Proxy läuft (Reload best effort).
+    ///
+    /// Nötig nach jedem Start/Stopp/Neustart eines einzelnen PHP-FPM, damit
+    /// die Projekte auf die richtige Konfiguration (PHP oder 503) zeigen.
+    pub async fn sync_vhosts(&self, projects: &[Project]) -> EngineResult<()> {
+        self.ensure_dirs();
+        let running = self.running_php_versions().await?;
+        self.write_all_vhosts(projects, Some(&running))?;
+        self.reload_proxy_if_running().await;
+        Ok(())
+    }
+
+    /// Versionen, deren PHP-FPM-Container gerade läuft.
+    async fn running_php_versions(&self) -> EngineResult<HashSet<String>> {
+        let mut running = HashSet::new();
+        for version in PHP_VERSIONS {
+            let state = self
+                .engine
+                .container_status(&php_container_name(version))
+                .await?
+                .state;
+            if state == ContainerState::Running {
+                running.insert(version.to_string());
+            }
+        }
+        Ok(running)
     }
 
     /// Stoppt eine einzelne Web-Komponente. Eine nicht laufende Komponente
     /// ist kein Fehler; ein Container ohne Taurigon-Label wird nicht
     /// angefasst.
-    pub async fn stop_component(&self, component: WebComponent) -> EngineResult<()> {
+    ///
+    /// Wird ein PHP-FPM gestoppt, zeigen dessen Projekte danach eine
+    /// 503-Seite (vHosts werden neu geschrieben, Nginx lädt neu).
+    pub async fn stop_component(
+        &self,
+        component: WebComponent,
+        projects: &[Project],
+    ) -> EngineResult<()> {
         let name = component.container_name();
         let state = self.engine.container_status(&name).await?.state;
         if state == ContainerState::NotFound {
@@ -236,6 +282,9 @@ impl<'a> WebManager<'a> {
         ensure_managed(self.engine, &name).await?;
         if state == ContainerState::Running {
             self.engine.stop_container(&name).await?;
+            if matches!(component, WebComponent::Php(_)) {
+                self.sync_vhosts(projects).await?;
+            }
         }
         Ok(())
     }
@@ -258,11 +307,12 @@ impl<'a> WebManager<'a> {
         if component == WebComponent::Proxy {
             // Frische vHosts, falls sich seit dem letzten Start etwas geändert hat.
             self.ensure_dirs();
-            self.write_all_vhosts(projects)?;
+            self.write_all_vhosts(projects, Some(&self.running_php_versions().await?))?;
         }
         self.engine.restart_container(&name).await?;
         if component != WebComponent::Proxy {
-            self.reload_proxy_if_running().await;
+            // Die Container-IP kann sich geändert haben → Nginx neu laden.
+            self.sync_vhosts(projects).await?;
         }
         Ok(())
     }
@@ -390,7 +440,7 @@ impl<'a> WebManager<'a> {
     /// * `projects` - Aktuelle Projektliste.
     pub async fn reload(&self, projects: &[Project]) -> EngineResult<()> {
         self.ensure_dirs();
-        self.write_all_vhosts(projects)?;
+        self.write_all_vhosts(projects, None)?;
 
         // Nur reloaden, wenn der Proxy läuft.
         if !self.is_running().await? {
@@ -512,8 +562,19 @@ impl<'a> WebManager<'a> {
         }
     }
 
-    // Schreibt die vHost-Configs für alle Projekte (überschreibt bestehende).
-    fn write_all_vhosts(&self, projects: &[Project]) -> EngineResult<()> {
+    /// Schreibt die vHost-Configs für alle Projekte (überschreibt bestehende).
+    ///
+    /// # Arguments
+    /// * `projects`    - Alle Projekte.
+    /// * `running_php` - Laufende PHP-Versionen. PHP-Projekte anderer
+    ///   Versionen bekommen eine 503-Platzhalter-Config (siehe
+    ///   [`vhost::generate_php_unavailable`]). `None` = alle PHP-Container
+    ///   gelten als vorhanden (der Aufrufer startet sie).
+    fn write_all_vhosts(
+        &self,
+        projects: &[Project],
+        running_php: Option<&HashSet<String>>,
+    ) -> EngineResult<()> {
         // Default-Server zuerst: fängt alle unbekannten Domains ab.
         let default_file = self.nginx_conf_dir.join("00-default.conf");
         if let Err(e) = std::fs::write(&default_file, DEFAULT_VHOST) {
@@ -528,12 +589,21 @@ impl<'a> WebManager<'a> {
                 );
                 continue;
             }
-            let config = vhost::generate(
-                &project.name,
-                &project.domain,
-                &project.project_type,
-                project.php_version.as_deref(),
-            );
+            let php_down =
+                running_php
+                    .zip(project.php_version.as_deref())
+                    .filter(|(running, version)| {
+                        project.project_type == "php" && !running.contains(*version)
+                    });
+            let config = match php_down {
+                Some((_, version)) => vhost::generate_php_unavailable(&project.domain, version),
+                None => vhost::generate(
+                    &project.name,
+                    &project.domain,
+                    &project.project_type,
+                    project.php_version.as_deref(),
+                ),
+            };
             let file = self.nginx_conf_dir.join(format!("{}.conf", project.name));
             if let Err(e) = std::fs::write(&file, config) {
                 log::warn!(
@@ -913,30 +983,118 @@ mod tests {
         );
     }
 
+    /// Temporäres Verzeichnis für Tests, die vHost-Dateien prüfen.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("taurigon-test-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        /// WebManager, der Projekte und vHosts in dieses Verzeichnis legt.
+        fn manager<'a>(&self, engine: &'a FakeEngine) -> WebManager<'a> {
+            WebManager {
+                engine,
+                projects_root: self.0.join("www"),
+                nginx_conf_dir: self.0.join("conf.d"),
+            }
+        }
+
+        /// Inhalt der vHost-Datei eines Projekts.
+        fn vhost(&self, project: &str) -> String {
+            std::fs::read_to_string(self.0.join("conf.d").join(format!("{project}.conf"))).unwrap()
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[tokio::test]
-    async fn start_proxy_component_starts_needed_php_too() {
+    async fn start_proxy_component_does_not_start_php() {
         let engine = FakeEngine::default();
+        let dir = TempDir::new("proxy-only");
         let projects = [project("shop", "php", Some("8.2"))];
-        manager(&engine)
+        dir.manager(&engine)
             .start_component(WebComponent::Proxy, &projects, free_port())
             .await
             .unwrap();
+
         assert_eq!(engine.state(PROXY_NAME), ContainerState::Running);
         assert_eq!(
             engine.state(&php_container_name("8.2")),
-            ContainerState::Running
+            ContainerState::NotFound
         );
+        assert_eq!(engine.calls(), [format!("run {PROXY_NAME}")]);
+
+        // Ohne PHP-Container bekommt das Projekt eine 503-Seite, damit Nginx
+        // ohne den (nicht auflösbaren) Upstream starten kann.
+        let conf = dir.vhost("shop");
+        assert!(conf.contains("return 503"), "{conf}");
+        assert!(!conf.contains("fastcgi_pass"), "{conf}");
+    }
+
+    #[tokio::test]
+    async fn starting_php_switches_the_vhost_to_php_and_reloads() {
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        let dir = TempDir::new("php-up");
+        let projects = [project("shop", "php", Some("8.2"))];
+        let m = dir.manager(&engine);
+        m.sync_vhosts(&projects).await.unwrap();
+        assert!(dir.vhost("shop").contains("return 503"));
+
+        m.start_component(WebComponent::Php("8.2"), &projects, free_port())
+            .await
+            .unwrap();
+        let conf = dir.vhost("shop");
+        assert!(conf.contains("fastcgi_pass taurigon-php82:9000;"), "{conf}");
+        assert!(
+            engine.calls().contains(&format!("exec {PROXY_NAME}")),
+            "{:?}",
+            engine.calls()
+        );
+    }
+
+    #[tokio::test]
+    async fn stopping_php_switches_the_vhost_back_to_503() {
+        let php = php_container_name("8.2");
+        let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        engine.set(&php, ContainerState::Running);
+        let dir = TempDir::new("php-down");
+        let projects = [
+            project("shop", "php", Some("8.2")),
+            project("site", "static", None),
+        ];
+        let m = dir.manager(&engine);
+        m.sync_vhosts(&projects).await.unwrap();
+        assert!(dir.vhost("shop").contains("fastcgi_pass"));
+
+        m.stop_component(WebComponent::Php("8.2"), &projects)
+            .await
+            .unwrap();
+        assert!(dir.vhost("shop").contains("return 503"));
+        // Statische Projekte sind nicht betroffen.
+        assert!(dir.vhost("site").contains("try_files $uri $uri/ =404;"));
+        assert_eq!(engine.state(&php), ContainerState::Stopped);
     }
 
     #[tokio::test]
     async fn stop_component_stops_running_and_ignores_missing() {
         let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
         let m = manager(&engine);
-        m.stop_component(WebComponent::Proxy).await.unwrap();
+        m.stop_component(WebComponent::Proxy, &[]).await.unwrap();
         assert_eq!(engine.calls(), [format!("stop {PROXY_NAME}")]);
         // Bereits gestoppt oder nicht vorhanden: nichts zu tun.
-        m.stop_component(WebComponent::Proxy).await.unwrap();
-        m.stop_component(WebComponent::Php("8.3")).await.unwrap();
+        m.stop_component(WebComponent::Proxy, &[]).await.unwrap();
+        m.stop_component(WebComponent::Php("8.3"), &[])
+            .await
+            .unwrap();
         assert_eq!(engine.calls().len(), 1);
     }
 
@@ -945,7 +1103,7 @@ mod tests {
         let mut engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
         engine.unmanaged.push(PROXY_NAME.into());
         let err = manager(&engine)
-            .stop_component(WebComponent::Proxy)
+            .stop_component(WebComponent::Proxy, &[])
             .await
             .unwrap_err();
         assert!(matches!(err, EngineError::NotManaged(_)), "{err:?}");
