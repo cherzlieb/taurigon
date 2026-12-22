@@ -9,9 +9,9 @@
 use async_trait::async_trait;
 
 use super::{
-    cli_container_is_managed, cli_container_status, cli_ensure_network, cli_exec, cli_image_exists,
-    cli_logs, cli_published_container_ports, cli_run_container, run_cli_unit, ContainerEngine,
-    ContainerSpec, ContainerStatus, EngineResult,
+    cli_build_image, cli_container_image, cli_container_is_managed, cli_container_status,
+    cli_ensure_network, cli_exec, cli_image_exists, cli_logs, cli_published_container_ports,
+    cli_run_container, run_cli_unit, ContainerEngine, ContainerSpec, ContainerStatus, EngineResult,
 };
 use crate::system::inspector::ContainerEngineKind;
 
@@ -79,6 +79,19 @@ impl ContainerEngine for PodmanEngine {
 
     async fn published_container_ports(&self, name: &str) -> EngineResult<Option<Vec<u16>>> {
         cli_published_container_ports(Self::BINARY, name).await
+    }
+
+    async fn container_image(&self, name: &str) -> EngineResult<Option<String>> {
+        cli_container_image(Self::BINARY, name).await
+    }
+
+    async fn build_image(
+        &self,
+        image: &str,
+        containerfile: &str,
+        build_args: &[(&str, &str)],
+    ) -> EngineResult<()> {
+        cli_build_image(Self::BINARY, image, containerfile, build_args).await
     }
 
     async fn image_exists(&self, image: &str) -> EngineResult<bool> {

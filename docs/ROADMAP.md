@@ -41,7 +41,9 @@ Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 
 ## Step 3 – Alltagstauglich & Politur ⬜
 
-- ⬜ PHP-Erweiterungen (pdo_mysql, mysqli, pdo_pgsql, redis, mbstring, gängige weitere) und Composer in den PHP-Containern
+- ✅ PHP-Erweiterungen (pdo_mysql, mysqli, pdo_pgsql, redis, mbstring, gängige weitere) und Composer in den PHP-Containern
+- ⬜ Eigener PHP-Container je Projekt (auch bei gleicher PHP-Version), damit jedes Projekt eigene Tools und Einstellungen haben kann
+- ⬜ Composer einfacher nutzen: direkt am Projekt aufrufen und Abhängigkeiten anpassen, ohne `podman exec` von Hand
 - ⬜ Fortschritt beim Image-Download (Live-Anzeige über Tauri-Events)
 - ⬜ Onboarding: Voraussetzungen beim ersten Start prüfen und erklären
 - ⬜ Praxistest der eigenen CA (Windows/WSL, Linux-Browser)

@@ -29,7 +29,7 @@ use crate::projects::{normalize_php_version, validate_name, validate_project_typ
 use crate::services::state_to_str;
 use catalog::{
     is_supported_php_version, php_container_name, php_image, ProxyPorts, WebComponent,
-    PHP_VERSIONS, PROXY_CERTS_DIR, PROXY_IMAGE, PROXY_NAME,
+    PHP_CONTAINERFILE, PHP_VERSIONS, PROXY_CERTS_DIR, PROXY_IMAGE, PROXY_NAME,
 };
 
 /// Status einer Web-Komponente (Proxy / PHP-FPM) – fürs Frontend.
@@ -358,6 +358,12 @@ impl<'a> WebManager<'a> {
         }
 
         ensure_managed(self.engine, &name).await?;
+        if let WebComponent::Php(version) = component {
+            if self.php_is_outdated(version).await? {
+                // Neu erzeugen statt neu starten (lädt auch Nginx neu).
+                return self.start_component(component, projects, proxy_ports).await;
+            }
+        }
         if component == WebComponent::Proxy && self.proxy_is_outdated().await? {
             // Alter Proxy ohne HTTPS-Mapping: neu erzeugen statt neu starten.
             self.remove_component(WebComponent::Proxy).await?;
@@ -660,7 +666,20 @@ impl<'a> WebManager<'a> {
             .is_some_and(|ports| !ports.contains(&443)))
     }
 
-    /// Stellt einen PHP-FPM-Container für eine Version sicher.
+    /// Wurde der **existierende** PHP-Container aus einem anderen Image
+    /// erzeugt (z. B. dem offiziellen ohne Erweiterungen)?
+    async fn php_is_outdated(&self, version: &str) -> EngineResult<bool> {
+        Ok(self
+            .engine
+            .container_image(&php_container_name(version))
+            .await?
+            .is_some_and(|image| image != php_image(version)))
+    }
+
+    /// Stellt einen PHP-FPM-Container für eine Version sicher. Fehlt das
+    /// Image, wird es gebaut (dauert beim ersten Mal einige Minuten). Ein
+    /// Container mit altem Image wird erst **nach** erfolgreichem Bau
+    /// ersetzt.
     async fn ensure_php(&self, version: &str) -> EngineResult<()> {
         let www = self.projects_root.to_string_lossy().to_string();
 
@@ -672,6 +691,28 @@ impl<'a> WebManager<'a> {
             .with_env("PHP_OPCACHE_VALIDATE_TIMESTAMPS", "1")
             .with_env("PHP_OPCACHE_REVALIDATE_FREQ", "0")
             .with_restart(RestartPolicy::UnlessStopped);
+
+        let exists =
+            self.engine.container_status(&spec.name).await?.state != ContainerState::NotFound;
+        let outdated = exists && self.php_is_outdated(version).await?;
+        if outdated {
+            // Fremde Container nie anfassen.
+            ensure_managed(self.engine, &spec.name).await?;
+        }
+        if (!exists || outdated) && !self.engine.image_exists(&spec.image).await? {
+            log::info!("Baue Image {} …", spec.image);
+            self.engine
+                .build_image(&spec.image, PHP_CONTAINERFILE, &[("PHP_VERSION", version)])
+                .await?;
+        }
+        if outdated {
+            log::info!("PHP-FPM {version} wird mit neuem Image neu erzeugt");
+            let name = &spec.name;
+            if self.engine.container_status(name).await?.state == ContainerState::Running {
+                self.engine.stop_container(name).await?;
+            }
+            self.engine.remove_container(name, false).await?;
+        }
 
         self.ensure_running(&spec, &format!("PHP-FPM {version}"))
             .await
@@ -882,6 +923,12 @@ mod tests {
         unmanaged: Vec<String>,
         /// Veröffentlichte Container-Ports je Container (fehlt = unbekannt).
         published: Mutex<HashMap<String, Vec<u16>>>,
+        /// Image je Container (fehlt = unbekannt).
+        images: Mutex<HashMap<String, String>>,
+        /// Simuliert: Image noch nicht vorhanden.
+        image_missing: bool,
+        /// Simuliert einen Fehler beim Bauen.
+        fail_build: bool,
     }
 
     impl FakeEngine {
@@ -975,7 +1022,23 @@ mod tests {
             Ok(!self.unmanaged.iter().any(|n| n == name))
         }
         async fn image_exists(&self, _image: &str) -> EngineResult<bool> {
-            Ok(true)
+            // Nach einem Bau ist das Image da.
+            Ok(!self.image_missing || self.calls().iter().any(|c| c.starts_with("build ")))
+        }
+        async fn container_image(&self, name: &str) -> EngineResult<Option<String>> {
+            Ok(self.images.lock().unwrap().get(name).cloned())
+        }
+        async fn build_image(
+            &self,
+            image: &str,
+            _containerfile: &str,
+            _build_args: &[(&str, &str)],
+        ) -> EngineResult<()> {
+            self.log(format!("build {image}"));
+            if self.fail_build {
+                return Err(EngineError::Io("boom".into()));
+            }
+            Ok(())
         }
         async fn pull_image(&self, image: &str) -> EngineResult<()> {
             self.log(format!("pull {image}"));
@@ -1945,5 +2008,51 @@ mod tests {
             assert!(matches!(err, EngineError::NotManaged(_)), "{err:?}");
         }
         assert!(engine.calls().is_empty(), "{:?}", engine.calls());
+    }
+
+    /// Laufender PHP-8.6-Container mit dem offiziellen Image.
+    fn outdated_php() -> FakeEngine {
+        let e = FakeEngine {
+            image_missing: true,
+            ..FakeEngine::with("taurigon-php86", ContainerState::Running)
+        };
+        e.images.lock().unwrap().insert(
+            "taurigon-php86".into(),
+            "docker.io/library/php:8.6-fpm-alpine".into(),
+        );
+        e
+    }
+
+    #[tokio::test]
+    async fn outdated_php_is_replaced_only_after_successful_build() {
+        let e = outdated_php();
+        manager(&e).ensure_php("8.6").await.unwrap();
+        assert_eq!(
+            e.calls(),
+            [
+                format!("build {}", php_image("8.6")),
+                "stop taurigon-php86".into(),
+                "remove taurigon-php86".into(),
+                "run taurigon-php86".into(),
+            ]
+        );
+
+        let e = FakeEngine {
+            fail_build: true,
+            ..outdated_php()
+        };
+        assert!(manager(&e).ensure_php("8.6").await.is_err());
+        assert_eq!(e.state("taurigon-php86"), ContainerState::Running);
+        assert_eq!(e.calls(), [format!("build {}", php_image("8.6"))]);
+    }
+
+    #[tokio::test]
+    async fn foreign_php_container_is_never_replaced() {
+        let e = FakeEngine {
+            unmanaged: vec!["taurigon-php86".into()],
+            ..outdated_php()
+        };
+        assert!(manager(&e).ensure_php("8.6").await.is_err());
+        assert!(e.calls().is_empty(), "{:?}", e.calls());
     }
 }

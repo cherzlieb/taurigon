@@ -9,6 +9,22 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+---
+
+## [0.7.0] – 2026-12-22
+
+### Hinzugefügt
+
+- PHP-Container mit Erweiterungen (pdo_mysql, mysqli, pdo_pgsql, pgsql,
+  redis, mbstring, intl, gd, zip, bcmath, exif, pcntl) und Composer. Das
+  Image wird beim ersten Start einer PHP-Version lokal gebaut (dauert etwa
+  ein bis zwei Minuten); vorhandene PHP-Container werden dabei ersetzt.
+  PHP 8.6 nutzt die Vorabversion 6.4.0RC3 von phpredis
+
+---
+
+## [0.6.1] – 2026-12-22
+
 ### Hinzugefügt
 
 - `LICENSE`-Datei (MIT)

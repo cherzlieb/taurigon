@@ -351,6 +351,32 @@ pub trait ContainerEngine: Send + Sync {
         Ok(None)
     }
 
+    /// Liefert das Image, aus dem ein **existierender** Container erzeugt
+    /// wurde. Standardmäßig `None` (= unbekannt).
+    ///
+    /// # Errors
+    /// Engine-Fehler, wenn der Container nicht inspiziert werden kann.
+    async fn container_image(&self, _name: &str) -> EngineResult<Option<String>> {
+        Ok(None)
+    }
+
+    /// Baut ein Image lokal. Standardmäßig nicht unterstützt.
+    ///
+    /// # Arguments
+    /// * `image`         - Name des neuen Images.
+    /// * `containerfile` - Inhalt der Bauanleitung.
+    /// * `build_args`    - Werte für `ARG`.
+    async fn build_image(
+        &self,
+        _image: &str,
+        _containerfile: &str,
+        _build_args: &[(&str, &str)],
+    ) -> EngineResult<()> {
+        Err(EngineError::Io(
+            "Images bauen wird von dieser Engine nicht unterstützt".into(),
+        ))
+    }
+
     /// Prüft, ob ein Image lokal vorhanden ist.
     async fn image_exists(&self, image: &str) -> EngineResult<bool>;
 
@@ -727,6 +753,72 @@ pub(crate) async fn cli_image_exists(binary: &str, image: &str) -> EngineResult<
     Ok(ok)
 }
 
+/// Liest das Image eines Containers (geteilte Implementierung).
+pub(crate) async fn cli_container_image(binary: &str, name: &str) -> EngineResult<Option<String>> {
+    let args = [
+        "container",
+        "inspect",
+        "--format",
+        "{{.Config.Image}}",
+        name,
+    ];
+    let out = run_cli(binary, args.map(String::from).to_vec()).await?;
+    let image = out.trim();
+    Ok((!image.is_empty()).then(|| image.to_string()))
+}
+
+/// Zeilen der Bau-Ausgabe, die in eine Fehlermeldung übernommen werden.
+const BUILD_LOG_TAIL: usize = 15;
+
+/// Argumente für [`cli_build_image`]. Der Kontext enthält nur die
+/// Bauanleitung.
+fn build_image_args(image: &str, context: &str, build_args: &[(&str, &str)]) -> Vec<String> {
+    let mut args = vec!["build".to_string(), "-t".into(), image.into()];
+    for (key, value) in build_args {
+        args.push("--build-arg".into());
+        args.push(format!("{key}={value}"));
+    }
+    args.extend([
+        "-f".into(),
+        format!("{context}/Containerfile"),
+        context.into(),
+    ]);
+    args
+}
+
+/// Baut ein Image (geteilte Implementierung). Das Kontext-Verzeichnis liegt
+/// im Datenverzeichnis des Benutzers, nicht im gemeinsamen `/tmp`.
+pub(crate) async fn cli_build_image(
+    binary: &str,
+    image: &str,
+    containerfile: &str,
+    build_args: &[(&str, &str)],
+) -> EngineResult<()> {
+    let io = |e: std::io::Error| EngineError::Io(e.to_string());
+    let context = dirs::data_dir()
+        .ok_or_else(|| EngineError::Io("Kein Datenverzeichnis".into()))?
+        .join("taurigon")
+        .join("build");
+    std::fs::create_dir_all(&context).map_err(io)?;
+    std::fs::write(context.join("Containerfile"), containerfile).map_err(io)?;
+
+    let args = build_image_args(image, &context.to_string_lossy(), build_args);
+    let output = engine_command(binary)
+        .args(&args)
+        .output()
+        .await
+        .map_err(io)?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let log = String::from_utf8_lossy(&output.stderr);
+    let lines: Vec<&str> = log.lines().collect();
+    Err(EngineError::CommandFailed {
+        command: format!("{binary} {}", args.join(" ")),
+        stderr: lines[lines.len().saturating_sub(BUILD_LOG_TAIL)..].join("\n"),
+    })
+}
+
 /// Führt einen Befehl in einem laufenden Container aus (geteilte Impl).
 pub(crate) async fn cli_exec(binary: &str, name: &str, cmd: &[&str]) -> EngineResult<String> {
     let mut args = vec!["exec".to_string(), name.to_string()];
@@ -789,6 +881,23 @@ pub(crate) fn merge_log_streams(stdout: &[u8], stderr: &[u8]) -> String {
 mod tests {
     use super::*;
     use crate::services::catalog::ServiceKind;
+
+    #[test]
+    fn build_args_use_only_the_context_directory() {
+        assert_eq!(
+            build_image_args("localhost/x:1", "/d/build", &[("PHP_VERSION", "8.6")]),
+            [
+                "build",
+                "-t",
+                "localhost/x:1",
+                "--build-arg",
+                "PHP_VERSION=8.6",
+                "-f",
+                "/d/build/Containerfile",
+                "/d/build"
+            ]
+        );
+    }
 
     #[test]
     fn log_streams_are_merged_by_timestamp() {

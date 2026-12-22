@@ -176,12 +176,28 @@ pub fn php_container_name(version: &str) -> String {
     format!("taurigon-php{}", version.replace('.', ""))
 }
 
-/// Liefert das PHP-FPM-Image für eine Version.
+/// Bauanleitung des lokalen PHP-Images (Erweiterungen + Composer).
+pub const PHP_CONTAINERFILE: &str = include_str!("php.Containerfile");
+
+/// Liefert den Namen des lokal gebauten PHP-FPM-Images für eine Version.
+///
+/// Der Tag enthält eine Prüfsumme von [`PHP_CONTAINERFILE`]: Ändert sich die
+/// Bauanleitung, wird neu gebaut und der Container ersetzt.
 ///
 /// # Beispiel
-/// `"8.3"` → `"docker.io/library/php:8.3-fpm-alpine"`
+/// `"8.3"` → `"localhost/taurigon-php:8.3-1a2b3c4d"`
 pub fn php_image(version: &str) -> String {
-    format!("docker.io/library/php:{version}-fpm-alpine")
+    format!(
+        "localhost/taurigon-php:{version}-{:08x}",
+        fnv1a(PHP_CONTAINERFILE.as_bytes())
+    )
+}
+
+/// FNV-1a (32 Bit): stabile Kennung, nicht für Sicherheitszwecke.
+fn fnv1a(data: &[u8]) -> u32 {
+    data.iter().fold(0x811c_9dc5, |hash, byte| {
+        (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
+    })
 }
 
 /// Ein einzeln verwaltbarer Container der Web-Infrastruktur.
@@ -424,12 +440,18 @@ mod tests {
     }
 
     #[test]
+    fn fnv1a_known_vectors() {
+        assert_eq!(fnv1a(b""), 0x811c_9dc5);
+        assert_eq!(fnv1a(b"a"), 0xe40c_292c);
+    }
+
+    #[test]
     fn php_container_name_and_image() {
         assert_eq!(php_container_name("8.3"), "taurigon-php83");
-        assert_eq!(php_image("8.3"), "docker.io/library/php:8.3-fpm-alpine");
+        assert!(php_image("8.3").starts_with("localhost/taurigon-php:8.3-"));
         assert_eq!(php_container_name("8.5"), "taurigon-php85");
-        assert_eq!(php_image("8.5"), "docker.io/library/php:8.5-fpm-alpine");
+        assert!(php_image("8.5").starts_with("localhost/taurigon-php:8.5-"));
         assert_eq!(php_container_name("8.6"), "taurigon-php86");
-        assert_eq!(php_image("8.6"), "docker.io/library/php:8.6-fpm-alpine");
+        assert!(php_image("8.6").starts_with("localhost/taurigon-php:8.6-"));
     }
 }
