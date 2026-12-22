@@ -21,8 +21,8 @@ import {
 
 /** @type {import("./php.js").PhpVersion[]} */
 const VERSIONS = [
-  { version: "8.6", is_default: false, deprecated: false, eol_date: "2030-12-31" },
-  { version: "8.5", is_default: true, deprecated: false, eol_date: "2029-12-31" },
+  { version: "8.6", is_default: true, deprecated: false, eol_date: "2030-12-31" },
+  { version: "8.5", is_default: false, deprecated: false, eol_date: "2029-12-31" },
   { version: "8.4", is_default: false, deprecated: false, eol_date: "2028-12-31" },
   { version: "8.3", is_default: false, deprecated: false, eol_date: "2027-12-31" },
   { version: "8.2", is_default: false, deprecated: true, eol_date: "2026-12-31" },
@@ -61,9 +61,9 @@ test("Stichtag: vorher, am Tag selbst und danach", () => {
 });
 
 test("Labels für Standard, veraltet und normal", () => {
-  assert.equal(phpVersionLabel(VERSIONS[1]), "PHP 8.5 (Standard)");
+  assert.equal(phpVersionLabel(VERSIONS[0]), "PHP 8.6 (Standard)");
   assert.equal(phpVersionLabel(VERSIONS[4]), "PHP 8.2 – veraltet");
-  assert.equal(phpVersionLabel(VERSIONS[0]), "PHP 8.6");
+  assert.equal(phpVersionLabel(VERSIONS[1]), "PHP 8.5");
 });
 
 test("Optionen behalten die Reihenfolge des Backends", () => {
@@ -72,7 +72,7 @@ test("Optionen behalten die Reihenfolge des Backends", () => {
     options.map((o) => o.value),
     ["8.6", "8.5", "8.4", "8.3", "8.2"],
   );
-  assert.deepEqual(options[1], { value: "8.5", label: "PHP 8.5 (Standard)" });
+  assert.deepEqual(options[0], { value: "8.6", label: "PHP 8.6 (Standard)" });
   assert.deepEqual(phpVersionOptions([]), []);
 });
 
@@ -84,7 +84,7 @@ test("Version suchen", () => {
 });
 
 test("Standardversion: markierte, sonst neueste, sonst keine", () => {
-  assert.equal(defaultPhpVersion(VERSIONS), "8.5");
+  assert.equal(defaultPhpVersion(VERSIONS), "8.6");
   const unmarked = VERSIONS.map((v) => ({ ...v, is_default: false }));
   assert.equal(defaultPhpVersion(unmarked), "8.6");
   assert.equal(defaultPhpVersion([]), null);

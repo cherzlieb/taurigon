@@ -1,8 +1,7 @@
-//! # mkcert-CA im Windows-Trust-Store (nur WSL)
+//! # Taurigon-CA im Windows-Trust-Store (nur WSL)
 //!
-//! Unter WSL läuft der Browser meist unter Windows. `mkcert -install` trägt
-//! die CA aber nur in die Linux-Trust-Stores ein – der Windows-Browser warnt
-//! dann weiterhin.
+//! Unter WSL läuft der Browser meist unter Windows. Die Linux-Einträge
+//! erreichen ihn nicht, der Windows-Browser warnt dann weiterhin.
 //!
 //! ## Eintragen ([`install`])
 //! `certutil.exe -user -addstore Root <Windows-Pfad zu rootCA.pem>` direkt
@@ -18,7 +17,7 @@
 //! funktioniert auch mit `appendWindowsPath=false`.
 //!
 //! ## Vertrauen
-//! Eingetragen wird nur eine CA, deren `rootCA.pem` und CAROOT-Verzeichnis
+//! Eingetragen wird nur eine CA, deren `rootCA.pem` und CA-Verzeichnis
 //! dem aktuellen Benutzer gehören und weder für Gruppe noch für andere
 //! beschreibbar sind ([`trust_problem`]) – sonst könnte ein anderer Benutzer
 //! eine eigene CA unterschieben.
@@ -107,7 +106,7 @@ struct PreparedCa {
 /// Blockiert nicht den aufrufenden Thread.
 ///
 /// # Arguments
-/// * `ca_root` - CAROOT von mkcert.
+/// * `ca_root` - Ordner der CA.
 /// * `refresh` - Zwischenspeicher ignorieren und neu prüfen.
 pub(crate) async fn status(ca_root: &Path, refresh: bool) -> WindowsCaStatus {
     let ca_root = ca_root.to_path_buf();
@@ -134,7 +133,7 @@ fn status_blocking(ca_root: &Path, refresh: bool) -> WindowsCaStatus {
     let prepared = match prepare(ca_root) {
         Ok(p) => p,
         Err(e) => {
-            log::warn!("mkcert-CA kann nicht geprüft werden: {e}");
+            log::warn!("Taurigon-CA kann nicht geprüft werden: {e}");
             return WindowsCaStatus {
                 blocked_reason: Some(e),
                 ..WindowsCaStatus::default()
@@ -152,7 +151,7 @@ fn status_blocking(ca_root: &Path, refresh: bool) -> WindowsCaStatus {
             let cmd = addstore_command(&win);
             if cmd.is_none() {
                 log::warn!(
-                    "Windows-Pfad der mkcert-CA enthält Zeichen, die im Anzeige-Befehl \
+                    "Windows-Pfad der Taurigon-CA enthält Zeichen, die im Anzeige-Befehl \
                      nicht erlaubt sind (', Steuerzeichen oder Nicht-ASCII): {win:?}"
                 );
             }
@@ -174,12 +173,12 @@ fn install_blocking(ca_root: &Path) -> Result<(), String> {
         return Err(reason);
     }
     let win = windows_path(&prepared.file).ok_or_else(|| {
-        "Der Windows-Pfad der mkcert-CA konnte nicht ermittelt werden (wslpath).".to_string()
+        "Der Windows-Pfad der Taurigon-CA konnte nicht ermittelt werden (wslpath).".to_string()
     })?;
     if win.chars().any(char::is_control) {
-        return Err("Der Windows-Pfad der mkcert-CA enthält Steuerzeichen.".into());
+        return Err("Der Windows-Pfad der Taurigon-CA enthält Steuerzeichen.".into());
     }
-    log::info!("Trage mkcert-CA in den Windows-Store ein: {win}");
+    log::info!("Trage Taurigon-CA in den Windows-Store ein: {win}");
     let outcome = run_captured(certutil_path(), &addstore_args(&win), INSTALL_TIMEOUT, 0);
     clear_cache();
     install_result(&outcome)
@@ -190,9 +189,9 @@ fn install_blocking(ca_root: &Path) -> Result<(), String> {
 fn prepare(ca_root: &Path) -> Result<PreparedCa, String> {
     let dir = ca_root
         .canonicalize()
-        .map_err(|e| format!("Das CAROOT-Verzeichnis ist nicht lesbar: {e}"))?;
+        .map_err(|e| format!("Das CA-Verzeichnis ist nicht lesbar: {e}"))?;
     if !dir.is_absolute() || !dir.starts_with("/") {
-        return Err("Das CAROOT-Verzeichnis hat keinen absoluten Pfad.".into());
+        return Err("Das CA-Verzeichnis hat keinen absoluten Pfad.".into());
     }
     let file = dir
         .join(ROOT_CA_FILE)
@@ -204,18 +203,18 @@ fn prepare(ca_root: &Path) -> Result<PreparedCa, String> {
     let dir_meta = std::fs::metadata(&dir).map_err(|e| e.to_string())?;
     let file_meta = std::fs::metadata(&file).map_err(|e| e.to_string())?;
     let blocked = trust_problem(
-        "Das CAROOT-Verzeichnis",
+        "Das CA-Verzeichnis",
         dir_meta.uid(),
         dir_meta.mode(),
         my_uid,
     )
     .or_else(|| trust_problem(ROOT_CA_FILE, file_meta.uid(), file_meta.mode(), my_uid))
-    .map(|detail| format!("Die mkcert-CA wird nicht in Windows eingetragen: {detail}"));
+    .map(|detail| format!("Die Taurigon-CA wird nicht in Windows eingetragen: {detail}"));
     let thumbprint = std::fs::read_to_string(&file)
         .ok()
         .and_then(|pem| thumbprint(&pem));
     if thumbprint.is_none() {
-        log::warn!("Thumbprint der mkcert-CA konnte nicht ermittelt werden");
+        log::warn!("Thumbprint der Taurigon-CA konnte nicht ermittelt werden");
     }
     Ok(PreparedCa {
         file,
@@ -256,12 +255,12 @@ pub(crate) fn install_result(outcome: &Outcome) -> Result<(), String> {
     match outcome {
         Outcome::Exited { code: Some(0), .. } => Ok(()),
         Outcome::Exited { code, .. } => Err(format!(
-            "Die mkcert-CA wurde nicht in Windows eingetragen – der Bestätigungsdialog \
+            "Die Taurigon-CA wurde nicht in Windows eingetragen – der Bestätigungsdialog \
              wurde abgebrochen oder certutil meldete einen Fehler (Exit-Code {}).",
             code.map_or_else(|| "?".to_string(), |c| c.to_string())
         )),
         Outcome::TimedOut => Err(format!(
-            "Keine Bestätigung innerhalb von {} Sekunden – die mkcert-CA wurde nicht \
+            "Keine Bestätigung innerhalb von {} Sekunden – die Taurigon-CA wurde nicht \
              eingetragen. Bitte erneut versuchen.",
             INSTALL_TIMEOUT.as_secs()
         )),
@@ -647,11 +646,11 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
 
     #[test]
     fn addstore_command_quotes_safe_path() {
-        let win = r"\\wsl.localhost\FedoraLinux-44\home\u\.local\share\mkcert\rootCA.pem";
+        let win = r"\\wsl.localhost\FedoraLinux-44\home\u\.local\share\taurigon\ca\rootCA.pem";
         assert_eq!(
             addstore_command(win).as_deref(),
             Some(
-                r"certutil.exe -user -addstore Root '\\wsl.localhost\FedoraLinux-44\home\u\.local\share\mkcert\rootCA.pem'"
+                r"certutil.exe -user -addstore Root '\\wsl.localhost\FedoraLinux-44\home\u\.local\share\taurigon\ca\rootCA.pem'"
             )
         );
         // Leerzeichen und Shell-Sonderzeichen sind innerhalb von '…' harmlos.
@@ -676,7 +675,7 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
             assert_eq!(addstore_command(bad), None, "{bad:?}");
         }
         assert!(is_safe_windows_path(
-            r"C:\Users\max\AppData\Local\mkcert\rootCA.pem"
+            r"C:\Users\max\AppData\Local\taurigon\ca\rootCA.pem"
         ));
     }
 
@@ -765,7 +764,7 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o664)).unwrap();
         let blocked = prepare(&dir).unwrap().blocked.unwrap();
         assert!(
-            blocked.starts_with("Die mkcert-CA wird nicht in Windows eingetragen"),
+            blocked.starts_with("Die Taurigon-CA wird nicht in Windows eingetragen"),
             "{blocked}"
         );
         assert!(blocked.contains("rootCA.pem"), "{blocked}");
@@ -775,7 +774,7 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
         let blocked = prepare(&dir).unwrap().blocked.unwrap();
-        assert!(blocked.contains("CAROOT-Verzeichnis"), "{blocked}");
+        assert!(blocked.contains("CA-Verzeichnis"), "{blocked}");
 
         let _ = std::fs::remove_dir_all(&dir);
         assert!(prepare(&dir).is_err());

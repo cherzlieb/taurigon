@@ -44,12 +44,12 @@ eine aufgeräumte grafische Oberfläche.
 - **Projektverwaltung** – PHP-/statische Projekte anlegen, im Editor oder
   Browser öffnen
 - **Web-Stack** – Nginx-Reverse-Proxy für `.localhost`-Domains (Standard-Port
-  8080, anpassbar), geteilte PHP-FPM-Container (8.2 bis 8.6, Standard 8.5; 8.2 als veraltet markiert); auf der
+  8080, anpassbar), geteilte PHP-FPM-Container (8.2 bis 8.6, Standard 8.6; 8.2 als veraltet markiert); auf der
   Dienste-Seite mit Status, Start/Stopp und Entfernen einzelner Komponenten
-- **HTTPS via mkcert** – lokal vertrauenswürdiges Zertifikat pro Projekt,
-  HTTPS-Port des Proxys Standard 8443 (anpassbar); die lokale CA lässt sich
-  aus den Einstellungen heraus im Terminal-Dock installieren; unter WSL
-  trägt Taurigon sie per Klick zusätzlich in den Windows-Zertifikatsspeicher
+- **HTTPS mit eigener lokaler CA** – Zertifikat pro Projekt ohne Zusatz-Tool,
+  HTTPS-Port des Proxys Standard 8443 (anpassbar); die CA wird einmalig aus den
+  Einstellungen heraus als vertrauenswürdig eingetragen; unter WSL trägt
+  Taurigon sie per Klick in den Windows-Zertifikatsspeicher
   ein
 - **Datenbank-Wizard** – Datenbanken und Benutzer in MariaDB/PostgreSQL anlegen
 - **Integriertes Terminal** – Dock mit Tabs, Shell im Projektverzeichnis
@@ -89,20 +89,20 @@ Abhängigkeiten werden bewusst klein gehalten; die npm-Pakete sind in
 | **OS** | Arch / CachyOS / Fedora | Debian später |
 | **Container-Engine** | Podman (rootless) | Docker als Fallback |
 | **Podman-Setup** | rootless konfiguriert | `subuid`/`subgid` gesetzt |
-| **mkcert** (optional) | für HTTPS | z. B. `sudo pacman -S mkcert`, `sudo dnf install mkcert` oder `sudo apt install mkcert libnss3-tools`; danach einmal `mkcert -install` |
+| **certutil (NSS)** (optional) | für HTTPS in Chrome/Firefox unter Linux | `sudo pacman -S nss`, `sudo dnf install nss-tools` oder `sudo apt install libnss3-tools` |
 | **xdg-utils** | für „Öffnen“ / „Ordner öffnen“ | stellt `xdg-open` bereit; unter WSL reicht es an den Windows-Standardbrowser bzw. Explorer weiter |
 
 > 💡 Podman wird empfohlen, da es standardmäßig rootless und damit sicherer
 > läuft. Docker funktioniert, benötigt aber meist die `docker`-Gruppe
 > (root-äquivalent).
 
-> 🪟 **Unter WSL:** Der Browser läuft meist unter Windows, `mkcert -install`
-> erreicht aber nur die Linux-Trust-Stores. Für HTTPS die CA zusätzlich unter
+> 🪟 **Unter WSL:** Der Browser läuft meist unter Windows, die Linux-Einträge
+> erreichen ihn nicht. Für HTTPS die CA unter
 > Einstellungen → „HTTPS / SSL“ → „CA in Windows eintragen“ in den
 > Windows-Zertifikatsspeicher des Benutzers übernehmen (keine Admin-Rechte).
 > Windows zeigt einen Bestätigungsdialog: den Thumbprint mit dem in Taurigon
 > angezeigten vergleichen, mit „Ja“ bestätigen und danach den Browser neu
-> starten. Der Button erscheint nur, wenn CAROOT und `rootCA.pem` dir gehören
+> starten. Der Button erscheint nur, wenn der CA-Ordner und `rootCA.pem` dir gehören
 > und nicht für andere beschreibbar sind. Startet WSL
 > keine Windows-Programme mehr (Fehler „Exec format error“), hilft
 > `sudo systemctl restart systemd-binfmt` oder in Windows `wsl --shutdown`.
@@ -163,10 +163,14 @@ Taurigon ist ein Werkzeug für die **lokale Entwicklung**:
   und PHP-Version werden gegen Allowlists geprüft; Datenbank-Befehle laufen
   ohne Shell. „Öffnen“ öffnet nur lokale Projekt-URLs (`localhost`,
   `*.localhost`, `127.0.0.1`).
-- **mkcert-CA-Schlüssel schützen** – Wer `rootCA-key.pem` (im Ordner von
-  `mkcert -CAROOT`) lesen kann, kann Zertifikate ausstellen, denen alle
-  Browser mit dieser CA vertrauen – unter WSL auch die Windows-Browser. Die
-  Datei nie teilen.
+- **CA-Schlüssel schützen** – `~/.local/share/taurigon/ca/rootCA-key.pem`
+  nie teilen. Die CA ist per Name Constraints auf `.localhost` beschränkt;
+  ein entwendeter Schlüssel taugt nicht für fremde Domains.
+
+> ⚠️ **Upgrade von mkcert:** Die neue Taurigon-CA muss einmal eingetragen
+> werden. Vorhandene Zertifikate werden beim nächsten Start bzw. Neuladen des
+> Web-Stacks neu ausgestellt. Die alte mkcert-CA bleibt vertraut, bis du sie
+> selbst entfernst (`mkcert -uninstall`, unter Windows über `certmgr.msc`).
 
 > ⚠️ **Upgrade-Hinweis:** Container, die mit einer älteren Version angelegt
 > wurden, sind noch an alle Netzwerk-Interfaces (`0.0.0.0`) gebunden. Sie müssen einmal entfernt und neu

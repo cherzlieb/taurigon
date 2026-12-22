@@ -68,8 +68,9 @@
     ensureSslStatus,
     sslState,
     SSL_STATE_LABELS,
-    MKCERT_INSTALL_COMMANDS,
-    CA_INSTALL_COMMAND,
+    NSS_TOOL_COMMANDS,
+    nssCaBusy,
+    installNssCa,
     windowsCaView,
     WINDOWS_CA_LABELS,
     windowsCaBusy,
@@ -78,7 +79,7 @@
   import { openTerminal } from "#lib/stores/terminals";
   import { toast } from "#lib/stores/toast";
   import Select from "#lib/components/Select.svelte";
-  import CopyButton from "#lib/components/CopyButton.svelte";
+  import CopyField from "#lib/components/CopyField.svelte";
   import StatusBadge from "#lib/components/StatusBadge.svelte";
 
   const projectTypeOptions = [
@@ -117,13 +118,19 @@
 
   $: ssl = sslState($sslStatus);
 
-  /** Öffnet ein Terminal und führt dort `mkcert -install` aus. */
-  function installCa() {
-    openTerminal("mkcert", "", { command: CA_INSTALL_COMMAND });
+  /** Öffnet ein Terminal und trägt die CA dort in den Systemspeicher ein. */
+  function installSystemCa() {
+    const command = $sslStatus?.trust_command;
+    if (!command) return;
+    openTerminal("CA", "", { command });
     toast.info(
-      "Die CA wird im Terminal installiert. Danach „Status erneut prüfen“ klicken.",
+      "Die CA wird im Terminal eingetragen. Danach „Status erneut prüfen“ klicken.",
     );
   }
+
+  /** @param {boolean | null | undefined} trusted */
+  const trustText = (trusted) =>
+    trusted === true ? "Eingetragen" : trusted === false ? "Nicht eingetragen" : "Nicht prüfbar";
 
   $: winCa = windowsCaView($sslStatus);
 
@@ -144,8 +151,8 @@
     if ($sslError) return;
     const state = sslState($sslStatus);
     const win = windowsCaView($sslStatus);
-    if (state === "ready" && win.show && win.state === "missing") {
-      toast.info("Die CA ist in Linux installiert, aber noch nicht in Windows eingetragen.");
+    if (state === "untrusted" && win.show) {
+      toast.info("Die CA ist noch nicht in Windows eingetragen.");
     } else if (state === "ready") {
       toast.success("HTTPS ist bereit.");
     } else {
@@ -468,17 +475,13 @@
           <span
             class="h-2.5 w-2.5 shrink-0 rounded-full"
             class:bg-status-running={ssl === "ready"}
-            class:bg-status-stopped={ssl === "missing"}
-            class:bg-amber-500={ssl === "no_ca"}
+            class:bg-amber-500={ssl === "untrusted"}
             class:bg-status-unknown={ssl === "unknown"}
             aria-hidden="true"
           ></span>
           <span class="font-medium">
             {$sslLoading && !$sslStatus ? "Wird geprüft …" : SSL_STATE_LABELS[ssl]}
           </span>
-          {#if $sslStatus?.mkcert_version}
-            <span class="text-xs text-gray-500">mkcert {$sslStatus.mkcert_version}</span>
-          {/if}
         </p>
         <button
           class="flex items-center gap-1.5 rounded-lg bg-gray-200 px-3 py-2
@@ -498,51 +501,13 @@
         </p>
       {/if}
 
-      {#if ssl === "missing"}
-        <div class="space-y-2">
-          <p class="text-sm">
-            Für lokale HTTPS-Zertifikate wird <code>mkcert</code> benötigt.
-            Installiere es mit dem Paketmanager deiner Distribution:
-          </p>
-          <dl class="grid grid-cols-[9rem_1fr] items-center gap-x-4 gap-y-1.5 text-sm">
-            {#each MKCERT_INSTALL_COMMANDS as item (item.distro)}
-              <dt class="text-gray-500">{item.distro}</dt>
-              <dd class="flex min-w-0 items-center gap-1">
-                <code
-                  class="truncate rounded-sm bg-gray-100 px-1.5 py-0.5 text-xs
-                         dark:bg-gray-800"
-                >{item.command}</code>
-                <CopyButton
-                  value={item.command}
-                  label="Befehl für {item.distro}"
-                  size={12}
-                />
-              </dd>
-            {/each}
-          </dl>
-        </div>
-      {:else if ssl === "no_ca"}
-        <div class="space-y-2">
-          <p class="text-sm">
-            mkcert ist installiert, die lokale Zertifizierungsstelle (CA) aber
-            noch nicht im Trust-Store. Ohne sie zeigen Browser eine
-            Zertifikatswarnung.
-          </p>
-          <button
-            class="flex items-center gap-1.5 rounded-lg bg-accent-600 px-3 py-2
-                   text-sm font-medium text-white transition hover:bg-accent-500"
-            on:click={installCa}
-          >
-            <SquareTerminal size={15} /> CA installieren
-          </button>
-          <p class="text-xs text-gray-500">
-            Öffnet ein Terminal und führt <code>{CA_INSTALL_COMMAND}</code> aus.
-            Für den System-Trust-Store fragt das System ggf. nach deinem
-            Passwort (sudo). Danach „Status erneut prüfen“ klicken und den
-            Browser neu starten.
-          </p>
-        </div>
-      {:else if ssl === "ready"}
+      {#if $sslStatus?.ca_error}
+        <p class="text-xs text-red-600 dark:text-red-400" role="alert">
+          {$sslStatus.ca_error}
+        </p>
+      {/if}
+
+      {#if ssl === "ready"}
         <p class="flex items-start gap-1.5 text-sm">
           <ShieldCheck size={16} class="mt-0.5 shrink-0 text-status-running" aria-hidden="true" />
           <span>
@@ -551,6 +516,69 @@
             aktiviert werden.
           </span>
         </p>
+      {:else if ssl === "untrusted"}
+        <p class="text-sm">
+          Die lokale Zertifizierungsstelle (CA) von Taurigon ist angelegt. Damit
+          der Browser keine Warnung zeigt, muss sie einmalig eingetragen werden.
+        </p>
+      {/if}
+
+      {#if $sslStatus?.ca_root}
+        <div
+          class="space-y-3 border-t border-gray-200 pt-4 dark:border-gray-800"
+          aria-labelledby="linux-ca-heading"
+          role="group"
+        >
+          <h3 id="linux-ca-heading" class="text-sm font-medium">Linux</h3>
+          <dl class="grid grid-cols-[14rem_1fr] gap-x-4 gap-y-1 text-sm">
+            <dt class="text-gray-500">Systemspeicher</dt>
+            <dd>{trustText($sslStatus.system_trusted)}</dd>
+            <dt class="text-gray-500">Chrome/Firefox (NSS)</dt>
+            <dd>{trustText($sslStatus.nss_trusted)}</dd>
+          </dl>
+          <div class="flex flex-wrap gap-2">
+            {#if $sslStatus.trust_command && $sslStatus.system_trusted !== true}
+              <button
+                class="flex items-center gap-1.5 rounded-lg bg-accent-600 px-3 py-2
+                       text-sm font-medium text-white transition hover:bg-accent-500"
+                on:click={installSystemCa}
+              >
+                <SquareTerminal size={15} /> In Systemspeicher eintragen
+              </button>
+            {/if}
+            {#if $sslStatus.nss_tool_available && $sslStatus.nss_trusted !== true}
+              <button
+                class="flex items-center gap-1.5 rounded-lg bg-accent-600 px-3 py-2
+                       text-sm font-medium text-white transition hover:bg-accent-500
+                       disabled:cursor-wait disabled:opacity-60"
+                on:click={installNssCa}
+                disabled={$nssCaBusy}
+                aria-busy={$nssCaBusy}
+              >
+                <ShieldCheck size={15} aria-hidden="true" /> Für Chrome/Firefox eintragen
+              </button>
+            {/if}
+          </div>
+          {#if $sslStatus.trust_command && $sslStatus.system_trusted !== true}
+            <div class="space-y-1.5 text-xs text-gray-500">
+              <p>Führt aus (fragt nach dem sudo-Passwort):</p>
+              <CopyField value={$sslStatus.trust_command} label="Trust-Befehl" />
+            </div>
+          {/if}
+          {#if !$sslStatus.nss_tool_available}
+            <p class="text-xs text-gray-500">
+              Für Chrome/Firefox unter Linux wird <code>certutil</code> benötigt:
+            </p>
+            <dl class="grid grid-cols-[9rem_1fr] items-start gap-x-4 gap-y-1.5 text-xs">
+              {#each NSS_TOOL_COMMANDS as item (item.distro)}
+                <dt class="text-gray-500">{item.distro}</dt>
+                <dd class="min-w-0">
+                  <CopyField value={item.command} label="Befehl für {item.distro}" />
+                </dd>
+              {/each}
+            </dl>
+          {/if}
+        </div>
       {/if}
 
       {#if winCa.show}
@@ -567,7 +595,7 @@
           </div>
           <p class="text-sm">
             Taurigon läuft unter WSL, der Browser aber unter Windows. Damit er
-            den Zertifikaten vertraut, muss die CA zusätzlich im
+            den Zertifikaten vertraut, muss die CA im
             Windows-Zertifikatsspeicher eingetragen sein.
           </p>
           {#if winCa.blockedReason}
@@ -600,27 +628,16 @@
             </p>
           {/if}
           {#if winCa.thumbprint}
-            <div class="text-xs">
-              <p class="flex min-w-0 items-center gap-1">
-                <span class="shrink-0 text-gray-500">Fingerabdruck der CA:</span>
-                <code class="truncate font-mono" title={winCa.thumbprint}>{winCa.thumbprint}</code>
-                <CopyButton value={winCa.thumbprint} label="Fingerabdruck" size={12} />
-              </p>
-              <p class="text-gray-500">
-                Vergleiche den Fingerabdruck mit dem Windows-Dialog.
-              </p>
+            <div class="space-y-1.5 text-xs text-gray-500">
+              <p>Fingerabdruck der CA (mit dem Windows-Dialog vergleichen):</p>
+              <CopyField value={winCa.thumbprint} label="Fingerabdruck" />
             </div>
           {/if}
           {#if winCa.command && winCa.state !== "installed"}
-            <p class="flex min-w-0 items-center gap-1 text-xs text-gray-500">
-              <span class="shrink-0">Manuell ausführen:</span>
-              <code
-                class="truncate rounded-sm bg-gray-100 px-1.5 py-0.5
-                       dark:bg-gray-800"
-                title={winCa.command}
-              >{winCa.command}</code>
-              <CopyButton value={winCa.command} label="Windows-CA-Befehl" size={12} />
-            </p>
+            <div class="space-y-1.5 text-xs text-gray-500">
+              <p>Manuell ausführen:</p>
+              <CopyField value={winCa.command} label="Windows-CA-Befehl" />
+            </div>
           {/if}
         </div>
       {/if}
@@ -628,16 +645,14 @@
       {#if $sslStatus?.ca_root}
         <dl class="grid grid-cols-[9rem_1fr] gap-x-4 text-sm">
           <dt class="text-gray-500">CA-Ordner</dt>
-          <dd class="flex min-w-0 items-center gap-1">
-            <code class="truncate">{$sslStatus.ca_root}</code>
-            <CopyButton value={$sslStatus.ca_root} label="CA-Ordner" size={12} />
+          <dd class="min-w-0">
+            <CopyField value={$sslStatus.ca_root} label="CA-Ordner" />
           </dd>
         </dl>
       {/if}
 
       <p class="text-xs text-gray-500">
-        Zertifikate werden lokal mit mkcert erstellt; der private Schlüssel der
-        CA verlässt deinen Rechner nicht. Den HTTPS-Port des Proxys (Standard
+        Taurigon erstellt die Zertifikate selbst; die CA gilt nur für <code>.localhost</code> und ihr privater Schlüssel verlässt deinen Rechner nicht. Den HTTPS-Port des Proxys (Standard
         8443) änderst du unter
         <a href="/services" class="text-accent-600 underline hover:text-accent-500">Dienste</a>
         → Nginx-Proxy.
@@ -861,12 +876,22 @@
           />
         </div>
       </div>
-      <p class="text-xs text-gray-500">
-        Gilt für neue und offene Terminals. Kopieren/Einfügen:
-        <kbd>Strg</kbd>+<kbd>Umschalt</kbd>+<kbd>C</kbd> /
-        <kbd>Strg</kbd>+<kbd>Umschalt</kbd>+<kbd>V</kbd>. Eine geänderte Shell
-        wird erst in neuen Terminals verwendet.
-      </p>
+      <div class="space-y-2 text-xs text-gray-500">
+        <dl class="flex flex-wrap items-center gap-x-6 gap-y-1.5">
+          {#each [["Kopieren", "C"], ["Einfügen", "V"]] as [action, key] (key)}
+            <div class="flex items-center gap-2">
+              <dt>{action}</dt>
+              <dd class="flex items-center gap-1">
+                <kbd>Strg</kbd>+<kbd>Umschalt</kbd>+<kbd>{key}</kbd>
+              </dd>
+            </div>
+          {/each}
+        </dl>
+        <p>
+          Gilt für neue und offene Terminals. Eine geänderte Shell wird erst in
+          neuen Terminals verwendet.
+        </p>
+      </div>
     </div>
   </section>
 
@@ -958,9 +983,8 @@
         {#if paths}
           {#each [["Projekte", paths.projects], ["Nginx-Configs", paths.nginx_conf], ["Datenbank", paths.database]] as [label, value]}
             <dt class="text-gray-500">{label}</dt>
-            <dd class="flex min-w-0 items-center gap-1">
-              <code class="truncate">{value}</code>
-              <CopyButton {value} label={label} size={12} />
+            <dd class="min-w-0">
+              <CopyField {value} {label} />
             </dd>
           {/each}
         {/if}

@@ -90,4 +90,12 @@
   button {
     @apply select-none;
   }
+
+  /* Tastenkappen für Tastenkombinationen. */
+  kbd {
+    @apply inline-block min-w-6 select-none rounded-md border border-b-2 px-1.5
+      text-center font-sans text-[11px] font-medium leading-5;
+    @apply border-gray-300 bg-gray-100 text-gray-700;
+    @apply dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200;
+  }
 }

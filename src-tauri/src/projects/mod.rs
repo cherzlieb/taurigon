@@ -38,7 +38,7 @@ pub struct ProjectManager<'a> {
     conn: &'a Connection,
     /// Basisverzeichnis für Projektdateien.
     projects_root: PathBuf,
-    /// Verzeichnis der mkcert-Zertifikate (für [`Project::https`]).
+    /// Verzeichnis der Projekt-Zertifikate (für [`Project::https`]).
     certs_dir: PathBuf,
 }
 

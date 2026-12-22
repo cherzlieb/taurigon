@@ -11,9 +11,9 @@ import {
   projectUrl,
   replaceProject,
   SSL_STATE_LABELS,
-  MKCERT_INSTALL_COMMANDS,
+  NSS_TOOL_COMMANDS,
+  httpsTrustHint,
   DEFAULT_HTTPS_PORT,
-  CA_INSTALL_COMMAND,
   windowsCaView,
   WINDOWS_CA_LABELS,
 } from "./ssl.js";
@@ -21,10 +21,9 @@ import { startupInput } from "./terminals.js";
 
 /** @param {Partial<import("./ssl.js").SslStatus>} over */
 const status = (over = {}) => ({
-  mkcert_available: true,
-  mkcert_version: "v1.4.4",
-  ca_root: "/home/u/.local/share/mkcert",
-  ca_installed: true,
+  ca_root: "/home/u/.local/share/taurigon/ca",
+  system_trusted: true,
+  nss_trusted: null,
   ...over,
 });
 
@@ -33,29 +32,35 @@ test("sslState: ohne Status unbekannt", () => {
   assert.equal(sslState(undefined), "unknown");
 });
 
-test("sslState: mkcert fehlt hat Vorrang vor der CA", () => {
-  assert.equal(
-    sslState(status({ mkcert_available: false, ca_installed: false })),
-    "missing",
-  );
-  assert.equal(sslState(status({ mkcert_available: false })), "missing");
+test("sslState: ohne CA (Fehler) unbekannt", () => {
+  assert.equal(sslState(status({ ca_root: null, ca_error: "defekt" })), "unknown");
 });
 
-test("sslState: CA nicht installiert", () => {
-  assert.equal(sslState(status({ ca_installed: false })), "no_ca");
-});
-
-test("sslState: bereit", () => {
+test("sslState: System- oder NSS-Eintrag genügt unter Linux", () => {
   assert.equal(sslState(status()), "ready");
+  assert.equal(sslState(status({ system_trusted: false, nss_trusted: true })), "ready");
+  assert.equal(sslState(status({ system_trusted: false, nss_trusted: false })), "untrusted");
+  assert.equal(sslState(status({ system_trusted: null })), "untrusted");
 });
 
-test("jeder Zustand hat ein Label und nur „bereit“ erlaubt HTTPS", () => {
-  for (const state of /** @type {const} */ (["unknown", "missing", "no_ca", "ready"])) {
+test("sslState: unter WSL zählt nur der Windows-Speicher", () => {
+  assert.equal(sslState(status({ is_wsl: true, windows_ca_installed: false })), "untrusted");
+  assert.equal(sslState(status({ is_wsl: true, windows_ca_installed: null })), "untrusted");
+  assert.equal(
+    sslState(status({ is_wsl: true, system_trusted: false, windows_ca_installed: true })),
+    "ready",
+  );
+});
+
+test("HTTPS ist nur bei unbekanntem Status gesperrt, untrusted gibt einen Hinweis", () => {
+  for (const state of /** @type {const} */ (["unknown", "untrusted", "ready"])) {
     assert.ok(SSL_STATE_LABELS[state], state);
-    const reason = httpsBlockedReason(state);
-    if (state === "ready") assert.equal(reason, null);
-    else assert.match(/** @type {string} */ (reason), /Einstellungen/);
   }
+  assert.match(String(httpsBlockedReason("unknown")), /Einstellungen/);
+  assert.equal(httpsBlockedReason("untrusted"), null);
+  assert.equal(httpsBlockedReason("ready"), null);
+  assert.match(String(httpsTrustHint("untrusted")), /Einstellungen/);
+  assert.equal(httpsTrustHint("ready"), null);
 });
 
 test("projectUrl: HTTPS mit Port", () => {
@@ -92,13 +97,11 @@ test("replaceProject ersetzt nur das Projekt mit gleicher ID", () => {
   assert.deepEqual(replaceProject(list, { id: 9, https: true }), list);
 });
 
-test("Installationsbefehle für die gängigen Distributionen", () => {
-  const commands = MKCERT_INSTALL_COMMANDS.map((c) => c.command);
-  assert.deepEqual(commands, [
-    "sudo apt install mkcert libnss3-tools",
-    "sudo dnf install mkcert",
-    "sudo pacman -S mkcert",
-  ]);
+test("certutil-Pakete für die gängigen Distributionen", () => {
+  assert.deepEqual(
+    NSS_TOOL_COMMANDS.map((c) => c.command),
+    ["sudo apt install libnss3-tools", "sudo dnf install nss-tools", "sudo pacman -S nss"],
+  );
 });
 
 test("projectUrl: Port 0/undefined gilt als unbekannt, 80 bei HTTPS bleibt stehen", () => {
@@ -117,14 +120,15 @@ test("projectUrl mit Standard-HTTPS-Port aus DEFAULT_HTTPS_PORT", () => {
   );
 });
 
-test("CA-Installationsbefehl ist einzeilig und wird mit Enter gesendet", () => {
-  assert.equal(CA_INSTALL_COMMAND, "mkcert -install");
-  assert.equal(startupInput(CA_INSTALL_COMMAND), "mkcert -install\r");
+test("Trust-Befehl ist einzeilig und wird mit Enter gesendet", () => {
+  const command =
+    "sudo cp '/home/u/ca/rootCA.pem' /usr/local/share/ca-certificates/taurigon.crt && sudo update-ca-certificates";
+  assert.equal(startupInput(command), `${command}\r`);
 });
 
 /** Beispielbefehl wie vom Backend (Backslashes, einfache Anführungszeichen). */
 const WIN_CMD =
-  "certutil.exe -user -addstore Root '\\\\wsl.localhost\\Ubuntu\\home\\u\\.local\\share\\mkcert\\rootCA.pem'";
+  "certutil.exe -user -addstore Root '\\\\wsl.localhost\\Ubuntu\\home\\u\\.local\\share\\taurigon\\ca\\rootCA.pem'";
 
 /** @param {Partial<import("./ssl.js").SslStatus>} over */
 const wsl = (over = {}) =>
@@ -135,12 +139,12 @@ const wsl = (over = {}) =>
     ...over,
   });
 
-test("windowsCaView: nur unter WSL und mit installierter Linux-CA sichtbar", () => {
+test("windowsCaView: nur unter WSL und vorhandener CA sichtbar", () => {
   assert.equal(windowsCaView(null).show, false);
   assert.equal(windowsCaView(status()).show, false);
   assert.equal(windowsCaView(wsl({ is_wsl: false })).show, false);
-  assert.equal(windowsCaView(wsl({ ca_installed: false })).show, false);
-  assert.equal(windowsCaView(wsl({ ca_installed: false })).canInstall, false);
+  assert.equal(windowsCaView(wsl({ ca_root: null })).show, false);
+  assert.equal(windowsCaView(wsl({ ca_root: null })).canInstall, false);
   assert.equal(windowsCaView(wsl()).show, true);
 });
 

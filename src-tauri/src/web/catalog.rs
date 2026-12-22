@@ -21,7 +21,7 @@ pub const PROXY_HTTP_PORT: u16 = 8080;
 /// wie [`PROXY_HTTP_PORT`] (Schlüssel `proxy_https`).
 pub const PROXY_HTTPS_PORT: u16 = 8443;
 
-/// Zielverzeichnis der mkcert-Zertifikate im Proxy-Container (read-only).
+/// Zielverzeichnis der Projekt-Zertifikate im Proxy-Container (read-only).
 pub const PROXY_CERTS_DIR: &str = "/etc/nginx/certs";
 
 /// Host-Ports des Proxys (HTTP und HTTPS), jeweils effektiv (Override oder
@@ -83,7 +83,7 @@ pub const PHP_VERSIONS: [&str; PHP_VERSION_INFOS.len()] = {
 };
 
 /// Standard-PHP-Version für neue Projekte.
-pub const DEFAULT_PHP_VERSION: &str = "8.5";
+pub const DEFAULT_PHP_VERSION: &str = "8.6";
 
 /// Vorlaufzeit in Tagen: Endet der Security-Support innerhalb dieser Frist
 /// (oder ist er schon vorbei), gilt die Version als veraltet.

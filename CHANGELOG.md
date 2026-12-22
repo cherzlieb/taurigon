@@ -9,6 +9,26 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+### Geändert
+
+- **HTTPS ohne mkcert:** Taurigon erzeugt eine eigene lokale CA (auf
+  `.localhost` beschränkt) und signiert die Projekt-Zertifikate selbst.
+  Vorhandene Zertifikate werden beim nächsten Start bzw. Neuladen des
+  Web-Stacks neu ausgestellt
+- Die CA lässt sich aus den Einstellungen in den Systemspeicher (Terminal,
+  sudo) und in die NSS-Datenbanken für Chrome/Firefox eintragen; neuer
+  Command `cmd_install_nss_ca`
+- Standard-PHP-Version für neue Projekte ist jetzt 8.6 (bisher 8.5).
+  Vorhandene Projekte behalten ihre Version
+- Einstellungen: kopierbare Werte sehen einheitlich aus und werden nicht mehr
+  abgeschnitten; Tastenkombinationen erscheinen als Tastenkappen
+
+### Upgrade-Hinweis
+
+- Die neue CA einmal eintragen (unter WSL in Windows). Die alte mkcert-CA
+  bleibt vertraut, bis man sie selbst entfernt (`mkcert -uninstall`, unter
+  Windows über `certmgr.msc`)
+
 ---
 
 ## [0.5.0] – 2026-12-21

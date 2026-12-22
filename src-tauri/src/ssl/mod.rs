@@ -1,59 +1,56 @@
-//! # SSL-Zertifikate via mkcert
+//! # SSL-Zertifikate mit eigener lokaler CA
 //!
-//! Taurigon erzeugt pro Projekt ein lokal vertrauenswürdiges Zertifikat für
-//! `<name>.localhost` mit [mkcert](https://github.com/FiloSottile/mkcert).
-//! Ein Wildcard-Zertifikat (`*.localhost`) wird bewusst **nicht** genutzt:
-//! Browser lehnen Wildcards direkt unter einer Top-Level-Domain ab.
+//! Taurigon erzeugt pro Projekt ein Zertifikat für `<name>.localhost` und
+//! signiert es mit der eigenen CA (siehe [`ca`]). Ein Wildcard-Zertifikat
+//! (`*.localhost`) wird bewusst **nicht** genutzt: Browser lehnen Wildcards
+//! direkt unter einer Top-Level-Domain ab.
 //!
-//! - mkcert wird über den `PATH` gesucht und ohne Shell aufgerufen.
 //! - Die Zertifikate liegen unter `~/.local/share/taurigon/certs/` als
 //!   `<name>.crt.pem` und `<name>.key.pem` und werden read-only in den
 //!   Proxy-Container gemountet (siehe [`crate::web::catalog::PROXY_CERTS_DIR`]).
-//! - Die lokale CA muss einmalig per `mkcert -install` in den Trust-Store
-//!   (macht der Nutzer selbst im Terminal, ggf. mit sudo-Abfrage).
-//!
-//! ## Einschränkung „CA installiert“
-//! Als installiert gilt die CA, sobald `rootCA.pem` im Verzeichnis von
-//! `mkcert -CAROOT` existiert. Ob sie tatsächlich im System- bzw.
-//! Browser-Trust-Store (NSS/Firefox) eingetragen ist, lässt sich ohne Root
-//! und ohne Zusatz-Tools nicht zuverlässig prüfen. Wurde die CA nur erzeugt,
-//! aber nicht installiert, zeigt der Browser trotzdem eine Warnung.
+//! - Vertrauen muss einmalig eingetragen werden: Linux (siehe [`trust`]),
+//!   unter WSL zusätzlich Windows (siehe [`windows_ca`]).
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
+use rcgen::{
+    CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+    KeyUsagePurpose,
+};
 use serde::Serialize;
-use tokio::process::Command;
+use time::OffsetDateTime;
 
 use crate::projects::validate_name;
+use crate::system::inspector::Distro;
 
+mod ca;
+mod trust;
 mod windows_ca;
 
-/// Name des mkcert-Binaries im `PATH`.
-const MKCERT: &str = "mkcert";
+pub(crate) use ca::{default_ca_dir, load_or_create, Ca, ROOT_CA_FILE};
 
-/// Dateiname der CA im CAROOT-Verzeichnis.
-const ROOT_CA_FILE: &str = "rootCA.pem";
+/// Laufzeit eines Projekt-Zertifikats in Tagen (Obergrenze mancher Browser).
+const LEAF_VALID_DAYS: i64 = 825;
 
-/// Fehlermeldung, wenn mkcert fehlt.
-pub const ERR_MKCERT_MISSING: &str = "mkcert wurde nicht gefunden. Bitte mkcert installieren \
-     (z. B. über den Paketmanager) und anschließend einmal „mkcert -install“ im Terminal ausführen.";
-
-/// Fehlermeldung, wenn die lokale CA nicht installiert ist.
-pub const ERR_CA_MISSING: &str = "Die lokale mkcert-Zertifizierungsstelle ist nicht installiert. \
-     Bitte einmal „mkcert -install“ im Terminal ausführen (fragt ggf. nach dem sudo-Passwort).";
+/// Ab diesem Alter wird ein Zertifikat beim Schreiben der vHosts erneuert.
+const RENEW_AFTER: Duration = Duration::from_secs(700 * 24 * 60 * 60);
 
 /// SSL-Status fürs Frontend.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct SslStatusDto {
-    /// mkcert wurde im `PATH` gefunden.
-    pub mkcert_available: bool,
-    /// Ausgabe von `mkcert -version` (z. B. "v1.4.4").
-    pub mkcert_version: Option<String>,
-    /// Ausgabe von `mkcert -CAROOT`.
+    /// Ordner der lokalen CA.
     pub ca_root: Option<String>,
-    /// `rootCA.pem` existiert im CAROOT (siehe Modul-Doku zur Einschränkung).
-    pub ca_installed: bool,
+    /// Warum die CA nicht angelegt bzw. geladen werden konnte.
+    pub ca_error: Option<String>,
+    /// CA im Linux-Systemspeicher? `None` = nicht prüfbar.
+    pub system_trusted: Option<bool>,
+    /// CA in den NSS-Datenbanken (Chrome/Firefox)? `None` = nicht prüfbar.
+    pub nss_trusted: Option<bool>,
+    /// `certutil` (NSS) ist installiert.
+    pub nss_tool_available: bool,
+    /// Befehl fürs Terminal, der die CA in den Systemspeicher einträgt.
+    pub trust_command: Option<String>,
     /// Die App läuft unter WSL (Browser dann meist unter Windows).
     pub is_wsl: bool,
     /// Nur unter WSL mit vorhandener CA: einzeiliger Befehl als Anzeigetext
@@ -118,145 +115,173 @@ pub(crate) fn remove_cert(dir: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Argumentliste für `mkcert`, um das Zertifikat eines Projekts zu erzeugen:
-/// `-cert-file <dir>/<name>.crt.pem -key-file <dir>/<name>.key.pem <name>.localhost`.
-pub(crate) fn cert_args(dir: &Path, name: &str) -> Vec<OsString> {
-    vec![
-        "-cert-file".into(),
-        dir.join(cert_file_name(name)).into_os_string(),
-        "-key-file".into(),
-        dir.join(key_file_name(name)).into_os_string(),
-        format!("{name}.localhost").into(),
-    ]
+/// Nickname der CA in den NSS-Datenbanken. Der Anfang des Thumbprints hält
+/// ihn eindeutig, falls die CA einmal neu erzeugt wird.
+fn nss_nickname(ca_file: &Path) -> Option<String> {
+    let pem = std::fs::read_to_string(ca_file).ok()?;
+    let thumbprint = windows_ca::thumbprint(&pem)?;
+    Some(format!("Taurigon Local CA {}", &thumbprint[..8]))
 }
 
-/// Pfad zu mkcert, falls im `PATH` vorhanden.
-pub(crate) fn find_mkcert() -> Option<PathBuf> {
-    crate::system::path::find_program(MKCERT)
-}
-
-/// Führt mkcert aus und liefert stdout (getrimmt).
-///
-/// # Errors
-/// Verständliche Meldung inkl. stderr von mkcert.
-async fn run_mkcert(bin: &Path, args: &[OsString]) -> Result<String, String> {
-    let output = Command::new(bin)
-        .args(args)
-        .output()
-        .await
-        .map_err(|e| format!("mkcert konnte nicht gestartet werden: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "mkcert ist fehlgeschlagen: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-/// Liefert den Status von mkcert und der lokalen CA (unter WSL inkl.
-/// Windows-Trust-Store, siehe [`windows_ca`]).
+/// Liefert den Status der lokalen CA (legt sie beim ersten Mal an).
 ///
 /// # Arguments
+/// * `distro`  - Bestimmt den Befehl für den Systemspeicher.
 /// * `refresh` - Windows-Prüfung erzwingen statt Zwischenspeicher nutzen.
-pub(crate) async fn status(refresh: bool) -> SslStatusDto {
+pub(crate) async fn status(distro: Distro, refresh: bool) -> SslStatusDto {
     let is_wsl = crate::system::path::is_wsl();
-    let Some(bin) = find_mkcert() else {
-        return SslStatusDto {
-            mkcert_available: false,
-            mkcert_version: None,
-            ca_root: None,
-            ca_installed: false,
-            is_wsl,
-            windows_ca_command: None,
-            windows_ca_installed: None,
-            windows_ca_blocked_reason: None,
-            ca_thumbprint: None,
-        };
-    };
-    let version = run_mkcert(&bin, &["-version".into()])
+    let ca_dir = default_ca_dir();
+    let checked = tokio::task::spawn_blocking(move || linux_status(&ca_dir, &distro))
         .await
-        .ok()
-        .filter(|v| !v.is_empty());
-    let ca_root = run_mkcert(&bin, &["-CAROOT".into()])
-        .await
-        .ok()
-        .filter(|v| !v.is_empty());
-    let ca_installed = ca_root.as_deref().is_some_and(ca_installed_in);
-    let windows = match ca_root.as_deref() {
-        Some(root) if is_wsl && ca_installed => windows_ca::status(Path::new(root), refresh).await,
+        .unwrap_or_else(|e| SslStatusDto {
+            ca_error: Some(format!("Statusprüfung fehlgeschlagen: {e}")),
+            ..SslStatusDto::default()
+        });
+    let windows = match checked.ca_root.as_deref() {
+        Some(root) if is_wsl => windows_ca::status(Path::new(root), refresh).await,
         _ => windows_ca::WindowsCaStatus::default(),
     };
     SslStatusDto {
-        mkcert_available: true,
-        mkcert_version: version,
-        ca_root,
-        ca_installed,
         is_wsl,
         windows_ca_command: windows.command,
         windows_ca_installed: windows.installed,
         windows_ca_blocked_reason: windows.blocked_reason,
         ca_thumbprint: windows.thumbprint,
+        ..checked
     }
 }
 
-/// Trägt die mkcert-CA unter WSL in den Windows-Trust-Store des Benutzers
-/// ein (`certutil.exe -user -addstore Root …` ohne Shell, siehe
-/// [`windows_ca`]) und liefert danach den neu geprüften Status.
+/// Linux-Teil von [`status`] (blockierend).
+fn linux_status(ca_dir: &Path, distro: &Distro) -> SslStatusDto {
+    if let Err(e) = load_or_create(ca_dir) {
+        return SslStatusDto {
+            ca_error: Some(e),
+            ..SslStatusDto::default()
+        };
+    }
+    let file = ca_dir.join(ROOT_CA_FILE);
+    SslStatusDto {
+        ca_root: Some(ca_dir.display().to_string()),
+        system_trusted: trust::system_trusted(&file),
+        nss_trusted: nss_nickname(&file).and_then(|n| trust::nss_trusted(&n)),
+        nss_tool_available: trust::find_certutil().is_some(),
+        trust_command: trust::system_command(distro, &file),
+        ..SslStatusDto::default()
+    }
+}
+
+/// Trägt die CA in die NSS-Datenbanken des Benutzers ein (ohne Root).
 ///
 /// # Errors
-/// Verständliche deutsche Meldung: kein WSL, mkcert/CA fehlt, CA nicht
+/// CA nicht ladbar, `certutil` fehlt oder Eintragen fehlgeschlagen.
+pub(crate) async fn install_nss_ca() -> Result<(), String> {
+    tokio::task::spawn_blocking(|| {
+        let dir = default_ca_dir();
+        load_or_create(&dir)?;
+        let file = dir.join(ROOT_CA_FILE);
+        let nickname = nss_nickname(&file).ok_or("Die CA ist nicht lesbar.")?;
+        trust::install_nss(&file, &nickname)
+    })
+    .await
+    .map_err(|e| format!("Eintragen fehlgeschlagen: {e}"))?
+}
+
+/// Trägt die CA unter WSL in den Windows-Trust-Store des Benutzers ein
+/// (`certutil.exe -user -addstore Root …` ohne Shell, siehe [`windows_ca`]).
+///
+/// # Errors
+/// Verständliche deutsche Meldung: kein WSL, CA nicht ladbar oder nicht
 /// vertrauenswürdig, Dialog abgebrochen, Timeout, certutil nicht startbar.
-pub(crate) async fn install_windows_ca() -> Result<SslStatusDto, String> {
+pub(crate) async fn install_windows_ca() -> Result<(), String> {
     if !crate::system::path::is_wsl() {
         return Err("Das Eintragen in Windows ist nur unter WSL nötig.".into());
     }
-    let bin = find_mkcert().ok_or_else(|| ERR_MKCERT_MISSING.to_string())?;
-    let ca_root = run_mkcert(&bin, &["-CAROOT".into()]).await?;
-    if ca_root.is_empty() || !ca_installed_in(&ca_root) {
-        return Err(ERR_CA_MISSING.to_string());
-    }
-    windows_ca::install(Path::new(&ca_root)).await?;
-    Ok(status(true).await)
+    let dir = default_ca_dir();
+    load_or_create(&dir)?;
+    windows_ca::install(&dir).await
 }
 
-/// CA gilt als installiert, wenn `rootCA.pem` im CAROOT existiert.
-fn ca_installed_in(ca_root: &str) -> bool {
-    Path::new(ca_root).join(ROOT_CA_FILE).is_file()
-}
-
-/// Prüft die Voraussetzungen (mkcert + CA) und liefert den mkcert-Pfad.
+/// Lädt die CA (legt sie beim ersten Mal an) zum Signieren.
 ///
 /// # Errors
-/// [`ERR_MKCERT_MISSING`] bzw. [`ERR_CA_MISSING`].
-pub(crate) async fn ensure_ready() -> Result<PathBuf, String> {
-    let bin = find_mkcert().ok_or_else(|| ERR_MKCERT_MISSING.to_string())?;
-    let ca_root = run_mkcert(&bin, &["-CAROOT".into()]).await?;
-    if ca_root.is_empty() || !ca_installed_in(&ca_root) {
-        return Err(ERR_CA_MISSING.to_string());
-    }
-    Ok(bin)
+/// Siehe [`load_or_create`].
+pub(crate) fn ensure_ready() -> Result<Ca, String> {
+    load_or_create(&default_ca_dir())
 }
 
 /// Erzeugt (oder erneuert) das Zertifikat eines Projekts.
 ///
 /// # Arguments
-/// * `bin`  - mkcert-Pfad (aus [`ensure_ready`]).
+/// * `ca`   - Signierende CA (aus [`ensure_ready`]).
 /// * `dir`  - Zertifikats-Verzeichnis (wird bei Bedarf angelegt).
 /// * `name` - Projektname (wird validiert, landet in Dateinamen).
 ///
 /// # Errors
-/// Ungültiger Name, Verzeichnis nicht anlegbar oder mkcert-Fehler.
-pub(crate) async fn create_cert(bin: &Path, dir: &Path, name: &str) -> Result<(), String> {
+/// Ungültiger Name, Verzeichnis nicht anlegbar, Signier- oder I/O-Fehler.
+pub(crate) fn create_cert(ca: &Ca, dir: &Path, name: &str) -> Result<(), String> {
     validate_name(name)?;
     ensure_certs_dir(dir)
         .map_err(|e| format!("Zertifikats-Verzeichnis konnte nicht angelegt werden: {e}"))?;
-    run_mkcert(bin, &cert_args(dir, name)).await?;
-    if !has_cert(dir, name) {
-        return Err("mkcert hat kein Zertifikat erzeugt.".into());
+    let fail = |e: &dyn std::fmt::Display| format!("Zertifikat konnte nicht erzeugt werden: {e}");
+
+    let domain = format!("{name}.localhost");
+    let mut params = CertificateParams::new(vec![domain.clone()]).map_err(|e| fail(&e))?;
+    let mut subject = DistinguishedName::new();
+    subject.push(DnType::CommonName, domain);
+    params.distinguished_name = subject;
+    let now = OffsetDateTime::now_utc();
+    params.not_before = now - time::Duration::days(1);
+    params.not_after = params.not_before + time::Duration::days(LEAF_VALID_DAYS);
+    params.is_ca = IsCa::ExplicitNoCa;
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    params.use_authority_key_identifier_extension = true;
+
+    let key = KeyPair::generate().map_err(|e| fail(&e))?;
+    let cert = params.signed_by(&key, &ca.issuer).map_err(|e| fail(&e))?;
+    replace(&dir.join(key_file_name(name)), &key.serialize_pem(), 0o600).map_err(|e| fail(&e))?;
+    replace(&dir.join(cert_file_name(name)), &cert.pem(), 0o644).map_err(|e| fail(&e))
+}
+
+/// Ersetzt eine Datei in einem Schritt; die Rechte gelten von Anfang an.
+fn replace(path: &Path, content: &str, mode: u32) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    let _ = std::fs::remove_file(&tmp);
+    ca::write_new(&tmp, content, mode)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Muss ein Zertifikat neu ausgestellt werden? Ja, wenn es älter als die CA
+/// ist (z. B. noch von mkcert signiert) oder älter als [`RENEW_AFTER`].
+fn is_stale(cert: SystemTime, ca: SystemTime, now: SystemTime) -> bool {
+    cert < ca || now.duration_since(cert).is_ok_and(|age| age > RENEW_AFTER)
+}
+
+/// Stellt das vorhandene Zertifikat eines Projekts bei Bedarf neu aus (siehe
+/// [`is_stale`]). Projekte ohne Zertifikat bleiben ohne.
+///
+/// # Returns
+/// `true`, wenn neu ausgestellt wurde (Nginx muss dann neu laden).
+///
+/// # Errors
+/// CA nicht ladbar oder Zertifikat nicht erzeugbar.
+pub(crate) fn renew_if_stale(ca_dir: &Path, certs_dir: &Path, name: &str) -> Result<bool, String> {
+    if !has_cert(certs_dir, name) {
+        return Ok(false);
     }
-    restrict_key(dir, name)
-        .map_err(|e| format!("Rechte des privaten Schlüssels konnten nicht gesetzt werden: {e}"))
+    let ca = load_or_create(ca_dir)?;
+    let modified = |path: PathBuf| {
+        std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .map_err(|e| format!("Alter der Zertifikate nicht lesbar: {e}"))
+    };
+    let cert_time = modified(certs_dir.join(cert_file_name(name)))?;
+    let ca_time = modified(ca_dir.join(ROOT_CA_FILE))?;
+    if !is_stale(cert_time, ca_time, SystemTime::now()) {
+        return Ok(false);
+    }
+    create_cert(&ca, certs_dir, name)?;
+    Ok(true)
 }
 
 /// Legt das Zertifikats-Verzeichnis an und setzt es (auch wenn es schon
@@ -267,28 +292,18 @@ pub(crate) fn ensure_certs_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
 }
 
-/// Setzt den privaten Schlüssel eines Projekts auf `0600` (mkcert legt ihn
-/// je nach Version/umask lesbarer an).
-fn restrict_key(dir: &Path, name: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(
-        dir.join(key_file_name(name)),
-        std::fs::Permissions::from_mode(0o600),
-    )
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    // PATH-Suche liegt in system::path (mkcert nutzt sie über find_program).
+    // PATH-Suche liegt in system::path (certutil nutzt sie über find_program).
     use crate::system::path::find_in_path;
     use std::ffi::OsStr;
 
     /// Temporäres Verzeichnis, wird beim Drop gelöscht.
-    struct TempDir(PathBuf);
+    pub(crate) struct TempDir(pub PathBuf);
 
     impl TempDir {
-        fn new(tag: &str) -> Self {
+        pub(crate) fn new(tag: &str) -> Self {
             let dir = std::env::temp_dir()
                 .join(format!("taurigon-ssl-test-{}-{tag}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -303,21 +318,70 @@ mod tests {
         }
     }
 
+    /// CA und ein Zertifikat für `shop` in einem temporären Verzeichnis.
+    fn issued(tag: &str) -> (TempDir, PathBuf, PathBuf) {
+        let tmp = TempDir::new(tag);
+        let (ca_dir, certs) = (tmp.0.join("ca"), tmp.0.join("certs"));
+        let ca = load_or_create(&ca_dir).unwrap();
+        create_cert(&ca, &certs, "shop").unwrap();
+        (tmp, ca_dir, certs)
+    }
+
+    fn der(path: &Path) -> Vec<u8> {
+        let pem = std::fs::read(path).unwrap();
+        x509_parser::pem::parse_x509_pem(&pem).unwrap().1.contents
+    }
+
     #[test]
-    fn mkcert_args_are_per_project_without_wildcard() {
-        let args = cert_args(Path::new("/data/certs"), "shop");
-        let args: Vec<_> = args.iter().map(|a| a.to_str().unwrap()).collect();
-        assert_eq!(
-            args,
-            [
-                "-cert-file",
-                "/data/certs/shop.crt.pem",
-                "-key-file",
-                "/data/certs/shop.key.pem",
-                "shop.localhost"
-            ]
+    fn leaf_is_signed_by_ca_and_limited_to_the_project_domain() {
+        use x509_parser::extensions::GeneralName;
+        let (_tmp, ca_dir, certs) = issued("leaf");
+        let ca_der = der(&ca_dir.join(ROOT_CA_FILE));
+        let leaf_der = der(&certs.join("shop.crt.pem"));
+        let (_, ca) = x509_parser::parse_x509_certificate(&ca_der).unwrap();
+        let (_, leaf) = x509_parser::parse_x509_certificate(&leaf_der).unwrap();
+
+        leaf.verify_signature(Some(ca.public_key())).unwrap();
+        assert_eq!(leaf.issuer(), ca.subject());
+        assert!(!leaf.is_ca());
+        let san = leaf.subject_alternative_name().unwrap().unwrap().value;
+        assert_eq!(san.general_names, [GeneralName::DNSName("shop.localhost")]);
+        assert!(
+            leaf.extended_key_usage()
+                .unwrap()
+                .unwrap()
+                .value
+                .server_auth
         );
-        assert!(!args.iter().any(|a| a.contains('*')));
+        let validity = leaf.validity();
+        let seconds = validity.not_after.timestamp() - validity.not_before.timestamp();
+        assert_eq!(seconds, LEAF_VALID_DAYS * 24 * 60 * 60);
+    }
+
+    #[test]
+    fn renews_only_certificates_older_than_ca_or_too_old() {
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let day = Duration::from_secs(86_400);
+        assert!(!is_stale(t + day, t, t + 2 * day));
+        assert!(is_stale(t - day, t, t));
+        assert!(is_stale(t + day, t, t + 702 * day));
+    }
+
+    #[test]
+    fn foreign_certificate_is_reissued_missing_one_is_not_created() {
+        let (_tmp, ca_dir, certs) = issued("renew");
+        assert!(!renew_if_stale(&ca_dir, &certs, "shop").unwrap());
+        // Zertifikat von vor der CA (z. B. von mkcert).
+        let file = std::fs::File::options()
+            .write(true)
+            .open(certs.join("shop.crt.pem"))
+            .unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        assert!(renew_if_stale(&ca_dir, &certs, "shop").unwrap());
+        assert!(!renew_if_stale(&ca_dir, &certs, "shop").unwrap());
+
+        assert!(!renew_if_stale(&ca_dir, &certs, "other").unwrap());
+        assert!(!certs.join("other.crt.pem").exists());
     }
 
     #[test]
@@ -348,12 +412,11 @@ mod tests {
         assert!(dir.0.join("x.crt.pem").exists());
     }
 
-    #[tokio::test]
-    async fn create_cert_validates_name_before_running_mkcert() {
-        let dir = TempDir::new("create");
-        let err = create_cert(Path::new("/nonexistent/mkcert"), &dir.0, "../evil")
-            .await
-            .unwrap_err();
+    #[test]
+    fn create_cert_validates_name() {
+        let tmp = TempDir::new("create");
+        let ca = load_or_create(&tmp.0.join("ca")).unwrap();
+        let err = create_cert(&ca, &tmp.0, "../evil").unwrap_err();
         assert!(err.contains("Kleinbuchstaben"), "{err}");
     }
 
@@ -377,42 +440,21 @@ mod tests {
     }
 
     #[test]
-    fn ca_counts_as_installed_with_root_ca_file() {
-        let dir = TempDir::new("ca");
-        let root = dir.0.to_str().unwrap();
-        assert!(!ca_installed_in(root));
-        std::fs::write(dir.0.join("rootCA.pem"), "ca").unwrap();
-        assert!(ca_installed_in(root));
-    }
-
-    #[test]
     fn status_dto_serializes_expected_keys() {
-        let dto = SslStatusDto {
-            mkcert_available: false,
-            mkcert_version: None,
-            ca_root: None,
-            ca_installed: false,
-            is_wsl: true,
-            windows_ca_command: None,
-            windows_ca_installed: None,
-            windows_ca_blocked_reason: None,
-            ca_thumbprint: None,
-        };
-        let json = serde_json::to_value(&dto).unwrap();
-        assert!(json["windows_ca_command"].is_null());
-        assert!(json["windows_ca_installed"].is_null());
-        assert_eq!(json["is_wsl"], true);
+        let json = serde_json::to_value(SslStatusDto::default()).unwrap();
         let mut keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
         keys.sort();
         assert_eq!(
             keys,
             [
-                "ca_installed",
+                "ca_error",
                 "ca_root",
                 "ca_thumbprint",
                 "is_wsl",
-                "mkcert_available",
-                "mkcert_version",
+                "nss_tool_available",
+                "nss_trusted",
+                "system_trusted",
+                "trust_command",
                 "windows_ca_blocked_reason",
                 "windows_ca_command",
                 "windows_ca_installed"
@@ -488,13 +530,8 @@ mod tests {
     }
 
     #[test]
-    fn private_key_is_restricted_to_0600() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = TempDir::new("perm-key");
-        let key = dir.0.join(key_file_name("shop"));
-        std::fs::write(&key, "k").unwrap();
-        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
-        restrict_key(&dir.0, "shop").unwrap();
-        assert_eq!(mode(&key), 0o600);
+    fn private_key_is_0600() {
+        let (_tmp, _ca, certs) = issued("perm-key");
+        assert_eq!(mode(&certs.join("shop.key.pem")), 0o600);
     }
 }
