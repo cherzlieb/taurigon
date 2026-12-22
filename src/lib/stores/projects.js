@@ -100,15 +100,14 @@ export async function createProject(
   projectType,
   phpVersion,
 ) {
-  await invoke("cmd_create_project", {
-    name,
-    projectType,
-    phpVersion,
-  });
+  // Das Backend normalisiert den Namen (trim, Kleinschreibung).
+  const project = /** @type {Project} */ (
+    await invoke("cmd_create_project", { name, projectType, phpVersion })
+  );
   await loadProjects();
   // Läuft der Webserver, neue vHost-Config sofort aktiv machen.
   if (get(webRunning)) {
-    await invoke("cmd_reload_web").catch((e) => {
+    await invoke("cmd_reload_web", { created: project.name }).catch((e) => {
       console.error("Reload nach Anlegen fehlgeschlagen:", e);
       toast.error(errorText("Webserver nicht vollständig aktualisiert", e));
     });

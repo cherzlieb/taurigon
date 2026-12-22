@@ -44,7 +44,7 @@ Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 - ✅ PHP-Erweiterungen (pdo_mysql, mysqli, pdo_pgsql, redis, mbstring, gängige weitere) und Composer in den PHP-Containern
 - ✅ Eigener PHP-Container je Projekt (auch bei gleicher PHP-Version) mit ankreuzbaren Tools und eigenen Containerfile-Zeilen
 - ✅ Composer einfacher nutzen: Terminal im PHP-Container direkt am Projekt, ohne `podman exec` von Hand
-- ⬜ Fortschritt beim Image-Download (Live-Anzeige über Tauri-Events)
+- 🚧 Fortschritt beim Image-Download (Live-Anzeige über Tauri-Events)
 - ⬜ Onboarding: Voraussetzungen beim ersten Start prüfen und erklären
 - ⬜ Praxistest der eigenen CA (Windows/WSL, Linux-Browser)
 - ⬜ Fedora-Support final testen (SELinux/`:Z`)

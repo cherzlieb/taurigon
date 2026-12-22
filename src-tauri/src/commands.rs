@@ -388,7 +388,7 @@ pub async fn cmd_update_project_php(
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
     WebManager::new(engine.as_ref())
-        .reload(&projects, proxy_ports)
+        .reload(&projects, proxy_ports, None)
         .await
         .map_err(|e| format!("Die Version wurde gespeichert, die Web-Konfiguration konnte aber nicht neu geladen werden: {e}"))
 }
@@ -642,7 +642,10 @@ pub async fn cmd_web_status(state: State<'_, AppState>) -> Result<bool, String> 
 
 /// Lädt die vHost-Konfiguration neu (nach Projekt-Änderungen).
 #[tauri::command]
-pub async fn cmd_reload_web(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn cmd_reload_web(
+    state: State<'_, AppState>,
+    created: Option<String>,
+) -> Result<(), String> {
     // Kann PHP-FPM-Container anlegen → Lebenszyklus-Sperre.
     let _ops = state.lock_ops().await;
     let projects = {
@@ -653,7 +656,7 @@ pub async fn cmd_reload_web(state: State<'_, AppState>) -> Result<(), String> {
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
     let web = WebManager::new(engine.as_ref());
-    web.reload(&projects, proxy_ports)
+    web.reload(&projects, proxy_ports, created.as_deref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -736,6 +739,13 @@ pub async fn cmd_project_shell_command(
 pub async fn cmd_open_url(url: String) -> Result<(), String> {
     open::validate_url(&url)?;
     open::open(OpenTarget::Url(url)).await
+}
+
+/// Öffnet das Repository im Browser. Die Adresse steht fest, damit
+/// [`cmd_open_url`] auf lokale Ziele beschränkt bleiben kann.
+#[tauri::command]
+pub async fn cmd_open_repository() -> Result<(), String> {
+    open::open(OpenTarget::Repository).await
 }
 
 /// Liefert den effektiven Proxy-HTTP-Port (für die URL-Konstruktion im

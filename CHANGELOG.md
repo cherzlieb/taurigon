@@ -11,6 +11,26 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ---
 
+## [0.10.0] – 2026-12-22
+
+### Behoben
+
+- Ein Projekt anzulegen oder seine PHP-Version zu ändern, startet nicht mehr
+  alle gestoppten Projekte
+
+### Hinzugefügt
+
+- Einstellungen: ganz unten Version von Taurigon und Link zum Repository
+- Live-Anzeige beim Image-Download und -Bauen: aktueller Vorgang, letzte
+  Ausgabezeile und beim Bauen „Schritt x von y“
+
+### Geändert
+
+- Fehlermeldungen beim Image-Bauen enthalten auch die normale Ausgabe des
+  Builds; beim Download nur noch die letzten 50 Zeilen
+
+---
+
 ## [0.9.0] – 2026-12-22
 
 ### Hinzugefügt

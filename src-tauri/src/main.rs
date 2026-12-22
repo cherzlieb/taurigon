@@ -16,7 +16,7 @@ mod terminal;
 mod web;
 
 use state::AppState;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use terminal::TerminalManager;
 
 /// Anwendungs-Einstiegspunkt.
@@ -33,6 +33,14 @@ fn main() {
         .manage(AppState::new())
         .manage(TerminalManager::default())
         .setup(|app| {
+            // Fortschritt von Image-Download/-Build ans Frontend melden.
+            let handle = app.handle().clone();
+            engine::progress::set_sink(move |progress| {
+                if let Err(e) = handle.emit("image-progress", progress) {
+                    log::warn!("Fortschritt nicht gesendet: {e}");
+                }
+            });
+
             // Systeminspektion im Hintergrund vorab anstoßen, ohne den
             // Fensteraufbau zu blockieren.
             let handle = app.handle().clone();
@@ -66,6 +74,7 @@ fn main() {
             commands::cmd_web_status,
             commands::cmd_reload_web,
             commands::cmd_open_url,
+            commands::cmd_open_repository,
             commands::cmd_proxy_port,
             commands::cmd_set_proxy_port,
             commands::cmd_proxy_https_port,

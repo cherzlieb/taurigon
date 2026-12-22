@@ -16,10 +16,13 @@
 
 pub mod docker;
 pub mod podman;
+pub mod progress;
 
 use async_trait::async_trait;
 use thiserror::Error;
 use tokio::process::Command;
+
+use progress::{Phase, Reporter, Sink};
 
 use crate::system::inspector::{ContainerEngineKind, EngineMode, SystemInfo};
 
@@ -804,6 +807,9 @@ pub(crate) async fn cli_container_image(binary: &str, name: &str) -> EngineResul
 /// Zeilen der Bau-Ausgabe, die in eine Fehlermeldung übernommen werden.
 const BUILD_LOG_TAIL: usize = 15;
 
+/// Zeilen der Download-Ausgabe, die in eine Fehlermeldung übernommen werden.
+const PULL_LOG_TAIL: usize = 50;
+
 /// Argumente für [`cli_build_image`]. Der Kontext enthält nur die
 /// Bauanleitung.
 fn build_image_args(image: &str, context: &str, build_args: &[(&str, &str)]) -> Vec<String> {
@@ -820,37 +826,94 @@ fn build_image_args(image: &str, context: &str, build_args: &[(&str, &str)]) -> 
     args
 }
 
-/// Baut ein Image (geteilte Implementierung). Das Kontext-Verzeichnis liegt
-/// im Datenverzeichnis des Benutzers, nicht im gemeinsamen `/tmp`.
+/// Führt `pull`/`build` aus und meldet die Ausgabe an den `reporter`.
+async fn run_cli_streaming(
+    binary: &str,
+    args: &[String],
+    reporter: &mut Reporter<'_>,
+    tail: usize,
+) -> EngineResult<()> {
+    let mut cmd = engine_command(binary);
+    cmd.args(args);
+    let (status, stderr) = progress::run_streaming(cmd, reporter, tail)
+        .await
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                EngineError::BinaryNotFound(binary.to_string())
+            } else {
+                EngineError::Io(e.to_string())
+            }
+        })?;
+    if status.success() {
+        return Ok(());
+    }
+    Err(EngineError::CommandFailed {
+        command: format!("{binary} {}", args.join(" ")),
+        stderr: stderr.trim().to_string(),
+    })
+}
+
+/// Meldet das Ende eines Vorgangs (`done` bzw. `error` mit der letzten
+/// Fehlerzeile).
+fn finish_progress(reporter: Reporter<'_>, result: &EngineResult<()>) {
+    let error = result.as_ref().err().map(|e| match e {
+        EngineError::CommandFailed { stderr, .. } if !stderr.is_empty() => error_line(stderr),
+        other => other.to_string(),
+    });
+    reporter.finish(error.as_deref());
+}
+
+/// Die aussagekräftigste Zeile einer Fehlerausgabe: die letzte, die mit
+/// „Error“ beginnt (Podman und Docker fassen so zusammen), sonst die letzte.
+fn error_line(output: &str) -> String {
+    let is_error = |line: &&str| {
+        line.get(..5)
+            .is_some_and(|start| start.eq_ignore_ascii_case("error"))
+    };
+    let line = output.lines().rev().find(is_error);
+    line.or_else(|| output.lines().last())
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Lädt ein Image (geteilte Implementierung) mit Fortschrittsmeldungen.
+pub(crate) async fn cli_pull_image(binary: &str, image: &str) -> EngineResult<()> {
+    pull_image_with(binary, image, &progress::global_sink).await
+}
+
+async fn pull_image_with(binary: &str, image: &str, sink: &Sink<'_>) -> EngineResult<()> {
+    let mut reporter = Reporter::start(image, Phase::Pull, sink);
+    let args = ["pull".to_string(), image.to_string()];
+    let result = run_cli_streaming(binary, &args, &mut reporter, PULL_LOG_TAIL).await;
+    finish_progress(reporter, &result);
+    result
+}
+
+/// Baut ein Image (geteilte Implementierung) mit Fortschrittsmeldungen. Das
+/// Kontext-Verzeichnis liegt im Datenverzeichnis des Benutzers, nicht im
+/// gemeinsamen `/tmp`.
 pub(crate) async fn cli_build_image(
     binary: &str,
     image: &str,
     containerfile: &str,
     build_args: &[(&str, &str)],
 ) -> EngineResult<()> {
-    let io = |e: std::io::Error| EngineError::Io(e.to_string());
-    let context = dirs::data_dir()
-        .ok_or_else(|| EngineError::Io("Kein Datenverzeichnis".into()))?
-        .join("taurigon")
-        .join("build");
-    std::fs::create_dir_all(&context).map_err(io)?;
-    std::fs::write(context.join("Containerfile"), containerfile).map_err(io)?;
+    let mut reporter = Reporter::start(image, Phase::Build, &progress::global_sink);
+    let result = async {
+        let io = |e: std::io::Error| EngineError::Io(e.to_string());
+        let context = dirs::data_dir()
+            .ok_or_else(|| EngineError::Io("Kein Datenverzeichnis".into()))?
+            .join("taurigon")
+            .join("build");
+        std::fs::create_dir_all(&context).map_err(io)?;
+        std::fs::write(context.join("Containerfile"), containerfile).map_err(io)?;
 
-    let args = build_image_args(image, &context.to_string_lossy(), build_args);
-    let output = engine_command(binary)
-        .args(&args)
-        .output()
-        .await
-        .map_err(io)?;
-    if output.status.success() {
-        return Ok(());
+        let args = build_image_args(image, &context.to_string_lossy(), build_args);
+        run_cli_streaming(binary, &args, &mut reporter, BUILD_LOG_TAIL).await
     }
-    let log = String::from_utf8_lossy(&output.stderr);
-    let lines: Vec<&str> = log.lines().collect();
-    Err(EngineError::CommandFailed {
-        command: format!("{binary} {}", args.join(" ")),
-        stderr: lines[lines.len().saturating_sub(BUILD_LOG_TAIL)..].join("\n"),
-    })
+    .await;
+    finish_progress(reporter, &result);
+    result
 }
 
 /// Führt einen Befehl in einem laufenden Container aus (geteilte Impl).
@@ -1177,5 +1240,67 @@ mod tests {
         for raw in ["exited", "created", "paused", "stopped", "dead", ""] {
             assert_eq!(parse_state(raw), ContainerState::Stopped, "{raw:?}");
         }
+    }
+
+    /// Führt `script` per `sh` über die Streaming-Logik aus.
+    async fn stream(script: &str) -> (EngineResult<()>, Vec<progress::ImageProgress>) {
+        let events = std::sync::Mutex::new(Vec::new());
+        let sink = |p| events.lock().unwrap().push(p);
+        let mut reporter = Reporter::start("img", Phase::Build, &sink);
+        let args = ["-c".to_string(), script.to_string()];
+        let result = run_cli_streaming("sh", &args, &mut reporter, BUILD_LOG_TAIL).await;
+        finish_progress(reporter, &result);
+        (result, events.into_inner().unwrap())
+    }
+
+    #[tokio::test]
+    async fn streaming_reports_steps_and_ends_with_done() {
+        use progress::ProgressState::{Done, Running};
+
+        let (result, events) = stream("echo 'STEP 1/2: RUN a'; echo 'STEP 2/2: RUN b'").await;
+        assert!(result.is_ok());
+        assert_eq!(events.first().unwrap().state, Running);
+        assert_eq!(events.last().unwrap().state, Done);
+        let steps: Vec<_> = events.iter().filter_map(|e| e.step).collect();
+        assert_eq!(steps, [1, 2]);
+    }
+
+    #[tokio::test]
+    async fn streaming_drains_both_pipes_and_keeps_the_error_tail() {
+        use progress::ProgressState::{Error, Running};
+
+        // Weit mehr als ein Pipe-Puffer je Strom.
+        let script = "i=0; while [ $i -lt 20000 ]; do echo out$i; echo err$i >&2; \
+                      i=$((i+1)); done; exit 1";
+        let (result, events) = stream(script).await;
+        let Err(EngineError::CommandFailed { stderr, .. }) = result else {
+            panic!("Fehler erwartet");
+        };
+        assert_eq!(stderr.lines().count(), BUILD_LOG_TAIL);
+        // Die Reihenfolge zwischen beiden Pipes ist nicht festgelegt.
+        assert!(stderr.ends_with("19999"));
+        assert!(events.len() < 1000, "gedrosselt: {}", events.len());
+        assert_eq!(events.last().unwrap().state, Error);
+        assert!(events.last().unwrap().line.ends_with("19999"));
+        let running = events.iter().filter(|e| e.state == Running).count();
+        assert_eq!(running, events.len() - 1);
+    }
+
+    #[test]
+    fn error_line_prefers_the_summary_of_the_builder() {
+        let podman = "make: *** Error 2\nError: building at STEP x\nnachlauf";
+        assert_eq!(error_line(podman), "Error: building at STEP x");
+        assert_eq!(error_line("a\nöööö"), "öööö");
+    }
+
+    #[tokio::test]
+    async fn missing_binary_still_ends_the_operation() {
+        use progress::ProgressState::{Error, Running};
+
+        let events = std::sync::Mutex::new(Vec::new());
+        let sink = |p: progress::ImageProgress| events.lock().unwrap().push(p.state);
+        let result = pull_image_with("taurigon-fehlt", "img", &sink).await;
+        assert!(matches!(result, Err(EngineError::BinaryNotFound(_))));
+        assert_eq!(*events.lock().unwrap(), [Running, Error]);
     }
 }
