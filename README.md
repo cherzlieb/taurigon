@@ -82,6 +82,26 @@ Abhängigkeiten werden bewusst klein gehalten; die npm-Pakete sind in
 
 ---
 
+## 🐘 PHP und Composer
+
+Die PHP-Container bringen die gängigen Erweiterungen (u. a. `pdo_mysql`,
+`pdo_pgsql`, `redis`, `mbstring`, `intl`, `gd`, `zip`) und Composer mit. Das
+Image wird beim ersten Start einer PHP-Version lokal gebaut; das dauert etwas
+und braucht Internet.
+
+Datenbanken erreicht PHP über den Container-Namen (`taurigon-mariadb`,
+`taurigon-postgres`, `taurigon-redis`) und den Standard-Port, nicht über
+`localhost`. Composer läuft im Container:
+
+```bash
+podman exec -it -w /var/www/<projekt> taurigon-php86 composer install
+```
+
+Mit Docker zusätzlich `--user "$(id -u):$(id -g)"` angeben, sonst gehören die
+Dateien `root`.
+
+---
+
 ## 📋 Voraussetzungen
 
 | Komponente | Empfehlung | Hinweis |
