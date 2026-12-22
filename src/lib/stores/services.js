@@ -289,14 +289,15 @@ export async function setServicePort(id, port) {
 
 /**
  * @typedef {object} WebComponent
- * @property {string} id `proxy` oder `php` + Version ohne Punkt (`php82` …
- *   `php86`); die Liste liefert das Backend.
+ * @property {string} id `proxy` oder `php-<projekt>`; die Liste liefert das
+ *   Backend.
  * @property {string} name
  * @property {"running" | "stopped" | "not_found"} state
  * @property {number | null} host_port Nur beim Proxy gesetzt.
  * @property {string} image Container-Image.
  * @property {number} project_count Projekte, die die Komponente nutzen
- *   (Proxy: alle, PHP-FPM: PHP-Projekte dieser Version).
+ *   (Proxy: alle, PHP-FPM: 1).
+ * @property {string | null} php_version Nur bei PHP-Containern gesetzt.
  */
 
 /** @type {import("svelte/store").Writable<WebComponent[]>} */
@@ -447,7 +448,7 @@ export async function webComponentAction(id, action) {
 
 /**
  * Liest die letzten Log-Zeilen eines Containers.
- * @param {string} id Dienst-Kennung (`mariadb` …) oder Web-Komponente (`proxy`, `php83` …).
+ * @param {string} id Dienst-Kennung (`mariadb` …) oder Web-Komponente (`proxy`, `php-shop` …).
  * @param {number} [tail]
  * @returns {Promise<string>}
  */
@@ -466,7 +467,7 @@ export async function removeWebComponent(id, name) {
     id === "proxy"
       ? "Alle .localhost-Seiten sind bis zum nächsten Start des Web-Stacks " +
         "nicht erreichbar."
-      : `Projekte mit ${name} sind bis zum nächsten Start des Web-Stacks ` +
+      : "Die Seite dieses Projekts ist bis zum nächsten Start des Web-Stacks " +
         "nicht erreichbar.";
   const result = await confirmDialog({
     title: `„${name}“ entfernen?`,

@@ -11,6 +11,24 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ---
 
+## [0.8.0] – 2026-12-22
+
+### Hinzugefügt
+
+- Projekte-Seite: Dialog „PHP-Umgebung“ je Projekt mit Tools (Node.js + npm,
+  WP-CLI, Datenbank-Clients) und eigenen Containerfile-Zeilen
+
+### Geändert
+
+- Jedes PHP-Projekt läuft in einem eigenen Container
+  (`taurigon-php<version>-<projekt>`), der nur seinen Projektordner sieht. Die bisher
+  geteilten Container `taurigon-php82` bis `taurigon-php86` werden beim
+  nächsten Start des Webservers entfernt
+- Unter rootless Podman läuft PHP mit deiner Benutzerkennung und kann in den
+  Projektordner schreiben
+
+---
+
 ## [0.7.0] – 2026-12-22
 
 ### Hinzugefügt

@@ -44,7 +44,7 @@ eine aufgeräumte grafische Oberfläche.
 - **Projektverwaltung** – PHP-/statische Projekte anlegen, im Editor oder
   Browser öffnen
 - **Web-Stack** – Nginx-Reverse-Proxy für `.localhost`-Domains (Standard-Port
-  8080, anpassbar), geteilte PHP-FPM-Container (8.2 bis 8.6, Standard 8.6; 8.2 als veraltet markiert); auf der
+  8080, anpassbar), ein PHP-FPM-Container je Projekt (8.2 bis 8.6, Standard 8.6; 8.2 als veraltet markiert); auf der
   Dienste-Seite mit Status, Start/Stopp und Entfernen einzelner Komponenten
 - **HTTPS mit eigener lokaler CA** – Zertifikat pro Projekt ohne Zusatz-Tool,
   HTTPS-Port des Proxys Standard 8443 (anpassbar); die CA wird einmalig aus den
@@ -89,16 +89,23 @@ Die PHP-Container bringen die gängigen Erweiterungen (u. a. `pdo_mysql`,
 Image wird beim ersten Start einer PHP-Version lokal gebaut; das dauert etwas
 und braucht Internet.
 
+Jedes PHP-Projekt läuft in einem eigenen Container
+(z. B. `taurigon-php86-shop1`), der nur den Ordner dieses Projekts sieht. Auf der
+Projekte-Seite lassen sich unter „PHP-Umgebung“ je Projekt Tools ankreuzen
+(Node.js + npm, WP-CLI, Datenbank-Clients) und eigene Containerfile-Zeilen
+ergänzen, z. B. `RUN apk add --no-cache imagemagick`. Diese Zeilen laufen beim
+Bauen als root im Container; nur Zeilen eintragen, denen du vertraust.
+
 Datenbanken erreicht PHP über den Container-Namen (`taurigon-mariadb`,
 `taurigon-postgres`, `taurigon-redis`) und den Standard-Port, nicht über
 `localhost`. Composer läuft im Container:
 
 ```bash
-podman exec -it -w /var/www/<projekt> taurigon-php86 composer install
+podman exec -it --user www-data -e HOME=/tmp -w /var/www/<projekt> taurigon-php86-<projekt> composer install
 ```
 
-Mit Docker zusätzlich `--user "$(id -u):$(id -g)"` angeben, sonst gehören die
-Dateien `root`.
+Mit Docker statt `--user www-data` die Option `--user "$(id -u):$(id -g)"`
+verwenden, sonst gehören die Dateien nicht dir.
 
 ---
 

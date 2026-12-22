@@ -56,7 +56,32 @@ pub(crate) fn migrate(conn: &Connection) -> Result<(), String> {
             value  TEXT NOT NULL
         );",
     )
-    .map_err(|e| format!("Migration fehlgeschlagen: {e}"))
+    .map_err(|e| format!("Migration fehlgeschlagen: {e}"))?;
+    // PHP-Umgebung je Projekt (Spalten kamen später dazu).
+    add_column(conn, "projects", "tools", "TEXT NOT NULL DEFAULT ''")?;
+    add_column(
+        conn,
+        "projects",
+        "containerfile_extra",
+        "TEXT NOT NULL DEFAULT ''",
+    )
+}
+
+/// Ergänzt eine Spalte, falls sie fehlt. Alle Werte sind feste Literale.
+fn add_column(conn: &Connection, table: &str, column: &str, decl: &str) -> Result<(), String> {
+    let exists: bool = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+            [table, column],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|n| n > 0)
+        .map_err(|e| format!("Migration fehlgeschlagen: {e}"))?;
+    if !exists {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))
+            .map_err(|e| format!("Migration fehlgeschlagen: {e}"))?;
+    }
+    Ok(())
 }
 
 /// Liest eine Einstellung (`None`, wenn nicht gesetzt).

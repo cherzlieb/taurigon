@@ -19,6 +19,8 @@ use crate::system::inspector::ContainerEngineKind;
 pub struct PodmanEngine {
     /// Ob SELinux enforcing ist (steuert das `:Z`-Volume-Flag).
     selinux_enforcing: bool,
+    /// Läuft Podman ohne root?
+    rootless: bool,
 }
 
 impl PodmanEngine {
@@ -29,8 +31,11 @@ impl PodmanEngine {
     ///
     /// # Arguments
     /// * `selinux_enforcing` - Aus der Systeminspektion; steuert `:Z`.
-    pub fn new(selinux_enforcing: bool) -> Self {
-        Self { selinux_enforcing }
+    pub fn new(selinux_enforcing: bool, rootless: bool) -> Self {
+        Self {
+            selinux_enforcing,
+            rootless,
+        }
     }
 }
 
@@ -92,6 +97,14 @@ impl ContainerEngine for PodmanEngine {
         build_args: &[(&str, &str)],
     ) -> EngineResult<()> {
         cli_build_image(Self::BINARY, image, containerfile, build_args).await
+    }
+
+    fn web_userns(&self) -> Option<String> {
+        self.rootless.then(|| "keep-id:uid=82,gid=82".to_string())
+    }
+
+    async fn remove_image(&self, image: &str) -> EngineResult<()> {
+        run_cli_unit(Self::BINARY, vec!["rmi".into(), image.into()]).await
     }
 
     async fn image_exists(&self, image: &str) -> EngineResult<bool> {

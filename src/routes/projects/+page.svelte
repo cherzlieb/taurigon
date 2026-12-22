@@ -17,6 +17,7 @@
     RotateCw,
     Lock,
     LockOpen,
+    Blocks,
   } from "@lucide/svelte";
   import {
     projects,
@@ -73,6 +74,8 @@
   import StatusBadge from "#lib/components/StatusBadge.svelte";
   import CopyButton from "#lib/components/CopyButton.svelte";
   import EmptyState from "#lib/components/EmptyState.svelte";
+  import PhpEnvDialog from "#lib/components/PhpEnvDialog.svelte";
+  import { hasCustomPhpEnv } from "#lib/stores/phpEnv";
 
   // Formular-State
   let name = "";
@@ -209,6 +212,13 @@
       savingPhpId = null;
     }
   }
+
+  // ---- PHP-Umgebung eines Projekts -----------------------------------------
+
+  /** ID des Projekts, dessen PHP-Umgebung geöffnet ist. */
+  /** @type {number | null} */
+  let envId = null;
+  $: envProject = $projects.find((p) => p.id === envId);
 
   // ---- HTTPS pro Projekt -----------------------------------------------------
 
@@ -691,6 +701,20 @@
                 <LockOpen size={15} />
               {/if}
             </button>
+            {#if project.project_type === "php"}
+              <button
+                class="flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm
+                       font-medium transition
+                       {hasCustomPhpEnv(project)
+                  ? 'bg-accent-600/10 text-accent-600 hover:bg-accent-600/20'
+                  : 'bg-gray-200 hover:bg-gray-300 dark:bg-gray-800 dark:hover:bg-gray-700'}"
+                on:click={() => (envId = project.id)}
+                title="PHP-Umgebung (Tools)"
+                aria-label="PHP-Umgebung von {project.name}"
+              >
+                <Blocks size={15} />
+              </button>
+            {/if}
             <button
               class="flex items-center gap-1.5 rounded-lg bg-gray-200 px-3 py-2
                      text-sm font-medium transition hover:bg-gray-300
@@ -737,3 +761,9 @@
     </div>
   {/if}
 </main>
+
+{#if envProject}
+  {#key envProject.id}
+    <PhpEnvDialog project={envProject} onClose={() => (envId = null)} />
+  {/key}
+{/if}

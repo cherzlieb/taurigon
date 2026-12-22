@@ -85,15 +85,6 @@
     Object.values($busy).some(Boolean) ||
     Object.values($servicePortSaving).some(Boolean);
 
-  // Web-Stack: Komponenten, die man im Alltag braucht, vs. unbenutzte
-  // PHP-Versionen ohne Container (einklappbar, damit die Liste ruhig bleibt).
-  $: primaryComponents = $webComponents.filter(
-    (c) => c.id === "proxy" || c.state !== "not_found" || c.project_count > 0,
-  );
-  $: otherComponents = $webComponents.filter(
-    (c) => !primaryComponents.includes(c),
-  );
-
   /**
    * Port, der bei einer Web-Komponente angezeigt wird (nur Proxy).
    * @param {import("#lib/stores/services").WebComponent} comp
@@ -374,7 +365,7 @@
         class="divide-y divide-gray-200 rounded-xl border border-gray-200 bg-white
                dark:divide-gray-800 dark:border-gray-800 dark:bg-gray-900"
       >
-        {#each primaryComponents as comp (comp.id)}
+        {#each $webComponents as comp (comp.id)}
           <WebComponentRow
             {comp}
             port={portOf(comp, $proxyPort)}
@@ -394,41 +385,6 @@
           </li>
         {/each}
       </ul>
-
-      {#if otherComponents.length > 0}
-        <details class="group mt-3">
-          <summary
-            class="flex cursor-pointer list-none items-center gap-1.5 text-sm
-                   text-gray-500 transition hover:text-gray-800
-                   dark:hover:text-gray-200"
-          >
-            <ChevronDown
-              size={15}
-              class="-rotate-90 transition group-open:rotate-0"
-            />
-            Weitere PHP-Versionen ({otherComponents.length})
-            <span class="text-xs">– von keinem Projekt genutzt</span>
-          </summary>
-          <ul
-            class="mt-2 divide-y divide-gray-200 rounded-xl border
-                   border-gray-200 bg-white dark:divide-gray-800
-                   dark:border-gray-800 dark:bg-gray-900"
-          >
-            {#each otherComponents as comp (comp.id)}
-              <WebComponentRow
-                {comp}
-                busy={$webComponentBusy[comp.id] ?? false}
-                locked={isLocked(comp.id, $webBusy, $proxyPortSaving)}
-                portLocked={$portChangeBusy}
-                onAction={(action) => webComponentAction(comp.id, action)}
-                onRemove={() => removeWebComponent(comp.id, comp.name)}
-                onLogs={() => (logTarget = { id: comp.id, title: comp.name })}
-                onSave={setProxyPort}
-              />
-            {/each}
-          </ul>
-        </details>
-      {/if}
     {/if}
   </section>
 </main>
