@@ -80,7 +80,7 @@
     installWindowsCa,
   } from "#lib/stores/ssl";
   import { openTerminal } from "#lib/stores/terminals";
-  import { toast } from "#lib/stores/toast";
+  import { toast, errorText } from "#lib/stores/toast";
   import Select from "#lib/components/Select.svelte";
   import CopyField from "#lib/components/CopyField.svelte";
   import StatusBadge from "#lib/components/StatusBadge.svelte";

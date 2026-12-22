@@ -42,6 +42,9 @@ pub(crate) const ERR_WSL_INTEROP: &str = "Windows-Programme können aus WSL gera
      gestartet werden (WSL-Interop ist deaktiviert). Abhilfe: \
      `sudo systemctl restart systemd-binfmt` oder in Windows `wsl --shutdown`.";
 
+/// Adresse des Repositorys, das einzige nicht lokale Ziel.
+const REPOSITORY_URL: &str = "https://github.com/cherzlieb/taurigon";
+
 /// Was geöffnet werden soll.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OpenTarget {
@@ -49,6 +52,8 @@ pub(crate) enum OpenTarget {
     Url(String),
     /// Ein Ordner (Linux-Pfad).
     Folder(PathBuf),
+    /// Das Repository ([`REPOSITORY_URL`], fest, daher ohne Prüfung).
+    Repository,
 }
 
 impl OpenTarget {
@@ -57,6 +62,7 @@ impl OpenTarget {
         match self {
             OpenTarget::Url(u) => u.into(),
             OpenTarget::Folder(p) => p.clone().into_os_string(),
+            OpenTarget::Repository => REPOSITORY_URL.into(),
         }
     }
 }
@@ -263,7 +269,7 @@ fn failure_message(
         return ERR_WSL_INTEROP.to_string();
     }
     let base = match target {
-        OpenTarget::Url(_) => {
+        OpenTarget::Url(_) | OpenTarget::Repository => {
             "Kein Browser gefunden – bitte einen Browser installieren oder die \
              Umgebungsvariable BROWSER setzen."
         }
@@ -308,6 +314,15 @@ mod tests {
             OpenTarget::Folder("/home/u/my projects/shop".into()).arg(),
             OsString::from("/home/u/my projects/shop")
         );
+    }
+
+    #[test]
+    fn repository_is_fixed_and_not_openable_as_url() {
+        assert_eq!(
+            OpenTarget::Repository.arg(),
+            OsString::from("https://github.com/cherzlieb/taurigon")
+        );
+        assert!(validate_url(REPOSITORY_URL).is_err());
     }
 
     #[test]

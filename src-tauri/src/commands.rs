@@ -745,10 +745,8 @@ pub async fn cmd_open_url(url: String) -> Result<(), String> {
 /// [`cmd_open_url`] auf lokale Ziele beschränkt bleiben kann.
 #[tauri::command]
 pub async fn cmd_open_repository() -> Result<(), String> {
-    open::open(OpenTarget::Url(REPOSITORY_URL.to_string())).await
+    open::open(OpenTarget::Repository).await
 }
-
-const REPOSITORY_URL: &str = "https://github.com/cherzlieb/taurigon";
 
 /// Liefert den effektiven Proxy-HTTP-Port (für die URL-Konstruktion im
 /// Frontend).
