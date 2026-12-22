@@ -11,7 +11,7 @@ use super::catalog::{php_container_name, PROXY_CERTS_DIR};
 use crate::ssl::{cert_file_name, key_file_name};
 
 /// Listen-Direktiven: immer HTTP (Port 80), bei vorhandenem Zertifikat
-/// zusätzlich HTTPS (Port 443) mit dem mkcert-Zertifikat des Projekts. HTTP
+/// zusätzlich HTTPS (Port 443) mit dem Zertifikat des Projekts. HTTP
 /// bleibt erreichbar (kein Redirect).
 ///
 /// # Arguments

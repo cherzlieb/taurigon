@@ -1,6 +1,6 @@
 [package]
 name = "taurigon"
-version = "0.5.0"
+version = "0.6.0"
 description = "Rootless Web-Development Environment Manager für Linux"
 authors = ["Christoph Herzlieb"]
 edition = "2021"
@@ -29,7 +29,7 @@ serde_json = "1.0.157"
 thiserror = "2"
 
 # --- Async Runtime + Prozess-Handling ---
-# Wir rufen podman/docker/mkcert als Subprozesse auf.
+# Wir rufen podman/docker/certutil als Subprozesse auf.
 tokio = { version = "1.54.2", features = ["process", "rt-multi-thread", "macros", "io-util"] }
 
 # --- Datenbank (Projekt-Metadaten) ---
@@ -48,6 +48,9 @@ async-trait = "0.1.92"
 
 # XDG-konforme Verzeichnisse (~/.local/share etc.) plattformübergreifend.
 dirs = "7"
+rcgen = { version = "0.14", features = ["x509-parser"] }
+time = "0.3"
+x509-parser = "0.18"
 
 # Release-Profil: kleine, schnelle Binary (wichtig für dein Performance-Ziel).
 [profile.release]
@@ -56,3 +59,6 @@ lto = true          # Link-Time-Optimization -> kleinere, schnellere Binary
 codegen-units = 1   # bessere Optimierung (langsamerer Build)
 panic = "abort"     # kein Unwinding -> kleinere Binary
 strip = true        # Debug-Symbole entfernen
+
+[dev-dependencies]
+x509-parser = { version = "0.18", features = ["verify"] }

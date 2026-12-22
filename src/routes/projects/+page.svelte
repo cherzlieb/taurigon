@@ -49,6 +49,7 @@
     ensureSslStatus,
     sslState,
     httpsBlockedReason,
+    httpsTrustHint,
     httpsBusy,
     setProjectHttps,
     projectUrl,
@@ -226,7 +227,7 @@
         return;
       }
     }
-    httpsHint = null;
+    httpsHint = enable ? httpsTrustHint(ssl) : null;
     const updated = await setProjectHttps(project.name, enable);
     if (updated) {
       projects.update((list) => replaceProject(list, updated));
@@ -679,7 +680,7 @@
               aria-pressed={!!project.https}
               title={project.https
                 ? "HTTPS deaktivieren"
-                : (httpsBlockedReason(ssl) ?? "HTTPS aktivieren (mkcert-Zertifikat)")}
+                : (httpsBlockedReason(ssl) ?? httpsTrustHint(ssl) ?? "HTTPS aktivieren")}
               aria-label="HTTPS für {project.name}"
             >
               {#if $httpsBusy[project.name]}

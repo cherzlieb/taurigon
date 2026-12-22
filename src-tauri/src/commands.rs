@@ -280,8 +280,7 @@ pub fn cmd_list_projects(state: State<'_, AppState>) -> Result<Vec<Project>, Str
 
 /// Legt ein neues Projekt an.
 ///
-/// Sind mkcert und die lokale CA vorhanden, wird automatisch ein
-/// Zertifikat erzeugt (best effort: ein Fehler wird nur geloggt, das Projekt
+/// Es wird automatisch ein Zertifikat der lokalen CA erzeugt (best effort: ein Fehler wird nur geloggt, das Projekt
 /// entsteht trotzdem). Die vHosts schreibt danach `cmd_reload_web`.
 ///
 /// Läuft unter der Lebenszyklus-Sperre (Zertifikats-Dateien werden auch von
@@ -305,18 +304,15 @@ pub async fn cmd_create_project(
         ProjectManager::new(&conn).create(&name, &project_type, php_version)?
     };
 
-    match crate::ssl::ensure_ready().await {
-        Ok(bin) => {
-            let dir = crate::ssl::default_certs_dir();
-            match crate::ssl::create_cert(&bin, &dir, &project.name).await {
-                Ok(()) => project.https = crate::ssl::has_cert(&dir, &project.name),
-                Err(e) => log::warn!(
-                    "Zertifikat für '{}' konnte nicht erzeugt werden: {e}",
-                    project.name
-                ),
-            }
-        }
-        Err(e) => log::info!("Kein Zertifikat für '{}': {e}", project.name),
+    let dir = crate::ssl::default_certs_dir();
+    match crate::ssl::ensure_ready()
+        .and_then(|ca| crate::ssl::create_cert(&ca, &dir, &project.name))
+    {
+        Ok(()) => project.https = crate::ssl::has_cert(&dir, &project.name),
+        Err(e) => log::warn!(
+            "Zertifikat für '{}' konnte nicht erzeugt werden: {e}",
+            project.name
+        ),
     }
     Ok(project)
 }
@@ -393,7 +389,7 @@ pub async fn cmd_update_project_php(
         .map_err(|e| format!("Die Version wurde gespeichert, die Web-Konfiguration konnte aber nicht neu geladen werden: {e}"))
 }
 
-/// Aktiviert HTTPS für ein Projekt: erzeugt das mkcert-Zertifikat, schreibt
+/// Aktiviert HTTPS für ein Projekt: erzeugt das Zertifikat, schreibt
 /// die vHosts neu und lädt den Proxy neu, falls er läuft (ein alter Proxy
 /// ohne HTTPS-Mapping wird dabei neu erzeugt).
 ///
@@ -404,19 +400,18 @@ pub async fn cmd_update_project_php(
 /// Das aktualisierte Projekt (`https = true`).
 ///
 /// # Errors
-/// Verständliche deutsche Meldung, z. B. wenn mkcert fehlt oder die lokale
-/// CA nicht installiert ist.
+/// Verständliche deutsche Meldung, z. B. wenn die lokale CA defekt ist.
 #[tauri::command]
 pub async fn cmd_project_enable_https(
     state: State<'_, AppState>,
     name: String,
 ) -> Result<Project, String> {
     find_project(&state, &name)?;
-    let bin = crate::ssl::ensure_ready().await?;
+    let ca = crate::ssl::ensure_ready()?;
 
     // Zertifikat + vHosts + Proxy → Lebenszyklus-Sperre.
     let _ops = state.lock_ops().await;
-    crate::ssl::create_cert(&bin, &crate::ssl::default_certs_dir(), &name).await?;
+    crate::ssl::create_cert(&ca, &crate::ssl::default_certs_dir(), &name)?;
     apply_https_change(&state, "Das Zertifikat wurde erstellt").await?;
     find_project(&state, &name)
 }
@@ -481,18 +476,36 @@ async fn apply_https_change(state: &AppState, done: &str) -> Result<(), String> 
         })
 }
 
-/// Liefert den Status von mkcert und der lokalen CA.
-#[tauri::command]
+/// Liefert den Status der lokalen CA (legt sie beim ersten Mal an).
 ///
 /// Unter WSL wird zusätzlich geprüft, ob die CA im Windows-Trust-Store steht
 /// (`certutil.exe`, zwischengespeichert). `refresh = true` erzwingt eine
 /// neue Prüfung (z. B. nach manuellem Eintragen der CA);
 /// ohne Argument wird der Zwischenspeicher genutzt.
-pub async fn cmd_ssl_status(refresh: Option<bool>) -> SslStatusDto {
-    crate::ssl::status(refresh.unwrap_or(false)).await
+#[tauri::command]
+pub async fn cmd_ssl_status(
+    state: State<'_, AppState>,
+    refresh: Option<bool>,
+) -> Result<SslStatusDto, String> {
+    let distro = state.system_info().await.distro;
+    Ok(crate::ssl::status(distro, refresh.unwrap_or(false)).await)
 }
 
-/// Trägt die mkcert-CA unter WSL in den Windows-Trust-Store des aktuellen
+/// Trägt die CA ohne Root in die NSS-Datenbanken (Chrome/Firefox unter
+/// Linux) ein.
+///
+/// # Returns
+/// Den neu geprüften SSL-Status.
+///
+/// # Errors
+/// Verständliche deutsche Meldung, z. B. wenn `certutil` fehlt.
+#[tauri::command]
+pub async fn cmd_install_nss_ca(state: State<'_, AppState>) -> Result<SslStatusDto, String> {
+    crate::ssl::install_nss_ca().await?;
+    cmd_ssl_status(state, None).await
+}
+
+/// Trägt die CA unter WSL in den Windows-Trust-Store des aktuellen
 /// Windows-Benutzers ein (`certutil.exe -user -addstore Root <Pfad>`, direkt
 /// ohne Shell). Windows zeigt dazu einen Bestätigungsdialog; gewartet wird
 /// bis zu 120 s.
@@ -505,8 +518,9 @@ pub async fn cmd_ssl_status(refresh: Option<bool>) -> SslStatusDto {
 /// oder die CA nicht vertrauenswürdig ist (siehe
 /// `windows_ca_blocked_reason`).
 #[tauri::command]
-pub async fn cmd_install_windows_ca() -> Result<SslStatusDto, String> {
-    crate::ssl::install_windows_ca().await
+pub async fn cmd_install_windows_ca(state: State<'_, AppState>) -> Result<SslStatusDto, String> {
+    crate::ssl::install_windows_ca().await?;
+    cmd_ssl_status(state, Some(true)).await
 }
 
 /// Öffnet das Verzeichnis eines Projekts im Dateimanager (via `xdg-open`,

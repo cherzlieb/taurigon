@@ -80,8 +80,10 @@ pub struct WebManager<'a> {
     projects_root: PathBuf,
     /// Host-Verzeichnis für generierte Nginx-Configs.
     nginx_conf_dir: PathBuf,
-    /// Host-Verzeichnis der mkcert-Zertifikate (read-only im Proxy).
+    /// Host-Verzeichnis der Projekt-Zertifikate (read-only im Proxy).
     certs_dir: PathBuf,
+    /// Host-Verzeichnis der lokalen CA (nie in einen Container gemountet).
+    ca_dir: PathBuf,
 }
 
 impl<'a> WebManager<'a> {
@@ -92,6 +94,7 @@ impl<'a> WebManager<'a> {
             projects_root: default_projects_root(),
             nginx_conf_dir: default_nginx_conf_dir(),
             certs_dir: crate::ssl::default_certs_dir(),
+            ca_dir: crate::ssl::default_ca_dir(),
         }
     }
 
@@ -722,6 +725,12 @@ impl<'a> WebManager<'a> {
                     .filter(|(running, version)| {
                         project.project_type == "php" && !running.contains(*version)
                     });
+            // Alte Zertifikate (auch von mkcert) neu ausstellen; die
+            // Aufrufer laden Nginx danach ohnehin neu.
+            if let Err(e) = crate::ssl::renew_if_stale(&self.ca_dir, &self.certs_dir, &project.name)
+            {
+                log::warn!("Zertifikat von '{}' nicht erneuert: {e}", project.name);
+            }
             let ssl = crate::ssl::has_cert(&self.certs_dir, &project.name);
             let config = match php_down {
                 Some((_, version)) => {
@@ -988,6 +997,7 @@ mod tests {
             projects_root: PathBuf::from("/tmp/taurigon-test/www"),
             nginx_conf_dir: PathBuf::from("/tmp/taurigon-test/conf.d"),
             certs_dir: PathBuf::from("/tmp/taurigon-test/certs"),
+            ca_dir: PathBuf::from("/tmp/taurigon-test/ca"),
         }
     }
 
@@ -1371,6 +1381,7 @@ mod tests {
                 projects_root: self.0.join("www"),
                 nginx_conf_dir: self.0.join("conf.d"),
                 certs_dir: self.0.join("certs"),
+                ca_dir: self.0.join("ca"),
             }
         }
 
@@ -1557,6 +1568,7 @@ mod tests {
             projects_root: root.join("www"),
             nginx_conf_dir: root.join("conf.d"),
             certs_dir: root.join("certs"),
+            ca_dir: root.join("ca"),
         }
     }
 

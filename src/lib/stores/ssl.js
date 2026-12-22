@@ -1,5 +1,5 @@
 /**
- * SSL-Store: Status von mkcert/lokaler CA und HTTPS pro Projekt.
+ * SSL-Store: Status der lokalen CA und HTTPS pro Projekt.
  *
  * Die reinen Hilfsfunktionen oben (URL bauen, Zustand ableiten) sind ohne
  * Tauri testbar (siehe ssl.test.js); die Tauri-Aufrufe stehen darunter.
@@ -10,10 +10,15 @@ import { toast, errorText } from "./toast.js";
 
 /**
  * @typedef {object} SslStatus
- * @property {boolean} mkcert_available Ist `mkcert` im PATH?
- * @property {string | null} mkcert_version z. B. „v1.4.4“.
- * @property {string | null} ca_root Ordner der lokalen CA (`mkcert -CAROOT`).
- * @property {boolean} ca_installed Liegt die CA im Trust-Store?
+ * @property {string | null} ca_root Ordner der lokalen CA.
+ * @property {string | null} [ca_error] Warum die CA nicht geladen werden konnte.
+ * @property {boolean | null} [system_trusted] CA im Linux-Systemspeicher?
+ *   `null` = nicht prüfbar.
+ * @property {boolean | null} [nss_trusted] CA in den NSS-Datenbanken
+ *   (Chrome/Firefox unter Linux)? `null` = nicht prüfbar.
+ * @property {boolean} [nss_tool_available] Ist `certutil` installiert?
+ * @property {string | null} [trust_command] Terminal-Befehl für den
+ *   Systemspeicher.
  * @property {boolean} [is_wsl] Läuft Taurigon unter WSL (Browser unter Windows)?
  * @property {string | null} [windows_ca_command] Befehl zum manuellen
  *   Eintragen (`certutil.exe …`); nur Anzeigetext zum Kopieren.
@@ -25,41 +30,38 @@ import { toast, errorText } from "./toast.js";
  *   (z. B. „CFDD34AB 5CF1A3F5 …“) zum Abgleich mit dem Windows-Dialog.
  */
 
-/** @typedef {"unknown" | "missing" | "no_ca" | "ready"} SslState */
+/** @typedef {"unknown" | "untrusted" | "ready"} SslState */
 
 /** Standard-Port des HTTPS-Proxys (nur Anzeige, bis das Backend antwortet). */
 export const DEFAULT_HTTPS_PORT = 8443;
 
-/** Befehl, der die lokale CA in den Trust-Store einträgt. */
-export const CA_INSTALL_COMMAND = "mkcert -install";
-
 /**
- * Installationsbefehle für mkcert je Distribution (zum Kopieren).
- * `libnss3-tools` liefert `certutil` für Firefox/Chromium.
+ * Pakete mit `certutil` (NSS) je Distribution (zum Kopieren).
  */
-export const MKCERT_INSTALL_COMMANDS = [
-  { distro: "Debian / Ubuntu", command: "sudo apt install mkcert libnss3-tools" },
-  { distro: "Fedora", command: "sudo dnf install mkcert" },
-  { distro: "Arch", command: "sudo pacman -S mkcert" },
+export const NSS_TOOL_COMMANDS = [
+  { distro: "Debian / Ubuntu", command: "sudo apt install libnss3-tools" },
+  { distro: "Fedora", command: "sudo dnf install nss-tools" },
+  { distro: "Arch", command: "sudo pacman -S nss" },
 ];
 
 /**
- * Leitet den Anzeigezustand aus dem Backend-Status ab.
+ * Leitet den Anzeigezustand aus dem Backend-Status ab. „Bereit“ heißt: Der
+ * Browser vertraut der CA. Unter WSL zählt dafür der Windows-Speicher.
  * @param {SslStatus | null | undefined} status
  * @returns {SslState}
  */
 export function sslState(status) {
-  if (!status) return "unknown";
-  if (!status.mkcert_available) return "missing";
-  if (!status.ca_installed) return "no_ca";
-  return "ready";
+  if (!status?.ca_root) return "unknown";
+  const trusted = status.is_wsl
+    ? status.windows_ca_installed === true
+    : status.system_trusted === true || status.nss_trusted === true;
+  return trusted ? "ready" : "untrusted";
 }
 
 /** Kurztexte je Zustand. */
 export const SSL_STATE_LABELS = {
   unknown: "Status unbekannt",
-  missing: "mkcert fehlt",
-  no_ca: "CA nicht installiert",
+  untrusted: "CA noch nicht eingetragen",
   ready: "Bereit",
 };
 
@@ -74,7 +76,7 @@ export const WINDOWS_CA_LABELS = {
 
 /**
  * Anzeige für die CA im Windows-Zertifikatsspeicher (nur unter WSL relevant).
- * - `show`: Unterabschnitt zeigen (WSL und CA in Linux installiert).
+ * - `show`: Unterabschnitt zeigen (WSL und CA vorhanden).
  * - `state`: aus `windows_ca_installed` (true/false/null).
  * - `command`: Befehl zum manuellen Ausführen, `null` wenn keiner vorliegt.
  * - `blockedReason`: Warum das automatische Eintragen nicht geht.
@@ -85,7 +87,7 @@ export const WINDOWS_CA_LABELS = {
  * @returns {{ show: boolean; state: WindowsCaState; command: string | null; blockedReason: string | null; thumbprint: string | null; canInstall: boolean }}
  */
 export function windowsCaView(status) {
-  const show = Boolean(status?.is_wsl && status?.ca_installed);
+  const show = Boolean(status?.is_wsl && status?.ca_root);
   const installed = status?.windows_ca_installed;
   /** @type {WindowsCaState} */
   const state =
@@ -98,21 +100,25 @@ export function windowsCaView(status) {
 }
 
 /**
- * Erklärt, warum HTTPS (noch) nicht aktiviert werden kann; `null` = bereit.
+ * Erklärt, warum HTTPS nicht aktiviert werden kann; `null` = möglich.
  * @param {SslState} state
  * @returns {string | null}
  */
 export function httpsBlockedReason(state) {
-  switch (state) {
-    case "ready":
-      return null;
-    case "missing":
-      return "Für HTTPS wird mkcert benötigt. Installiere es zuerst (siehe Einstellungen → HTTPS / SSL).";
-    case "no_ca":
-      return "Die lokale mkcert-CA ist noch nicht installiert. Das geht mit einem Klick unter Einstellungen → HTTPS / SSL.";
-    default:
-      return "Der SSL-Status konnte nicht ermittelt werden. Prüfe ihn unter Einstellungen → HTTPS / SSL.";
-  }
+  return state === "unknown"
+    ? "Der SSL-Status konnte nicht ermittelt werden. Prüfe ihn unter Einstellungen → HTTPS / SSL."
+    : null;
+}
+
+/**
+ * Hinweis, wenn HTTPS geht, der Browser aber noch warnen wird.
+ * @param {SslState} state
+ * @returns {string | null}
+ */
+export function httpsTrustHint(state) {
+  return state === "untrusted"
+    ? "Der Browser warnt noch: Trage die lokale CA unter Einstellungen → HTTPS / SSL ein."
+    : null;
 }
 
 /**
@@ -157,6 +163,8 @@ export const sslLoading = writable(false);
  * @type {import("svelte/store").Writable<string | null>}
  */
 export const sslError = writable(null);
+/** Läuft gerade das Eintragen der CA in die NSS-Datenbanken? */
+export const nssCaBusy = writable(false);
 /** Läuft gerade das Eintragen der CA in Windows? */
 export const windowsCaBusy = writable(false);
 /**
@@ -210,6 +218,28 @@ export async function installWindowsCa() {
     return false;
   } finally {
     windowsCaBusy.set(false);
+  }
+}
+
+/**
+ * Trägt die CA in die NSS-Datenbanken (Chrome/Firefox unter Linux) ein.
+ * @returns {Promise<boolean>} `true` bei Erfolg.
+ */
+export async function installNssCa() {
+  if (get(nssCaBusy)) return false;
+  nssCaBusy.set(true);
+  try {
+    const status = /** @type {SslStatus} */ (await invoke("cmd_install_nss_ca"));
+    sslStatus.set(status);
+    sslError.set(null);
+    toast.success("Die CA ist eingetragen. Starte den Browser neu.");
+    return true;
+  } catch (e) {
+    console.error("NSS-CA eintragen fehlgeschlagen:", e);
+    toast.error(errorText("CA konnte nicht für die Browser eingetragen werden", e));
+    return false;
+  } finally {
+    nssCaBusy.set(false);
   }
 }
 

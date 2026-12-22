@@ -16,7 +16,7 @@ import { projectUrl } from "#lib/stores/ssl";
  * @property {string | null} php_version
  * @property {string} path
  * @property {string} created_at
- * @property {boolean} [https] Ist HTTPS (mkcert-Zertifikat) aktiv?
+ * @property {boolean} [https] Ist HTTPS (Zertifikat) aktiv?
  */
 
 /** @type {import("svelte/store").Writable<Project[]>} */

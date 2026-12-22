@@ -12,7 +12,7 @@ import { writable, get } from "svelte/store";
  * @property {string} title Anzeigename im Tab.
  * @property {string} cwd Startverzeichnis ("" = Home).
  * @property {string} [command] Startbefehl, der nach dem Öffnen einmal in
- *   die Shell getippt wird (z. B. „mkcert -install“); leer = keiner.
+ *   die Shell getippt wird (z. B. „sudo trust anchor …“); leer = keiner.
  */
 
 /**

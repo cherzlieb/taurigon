@@ -66,21 +66,25 @@ Einstiegspunkt (keine `lib.rs`).
 
 **Begründung:** Statt jedem Projekt einen eigenen Port zu geben, genügt ein Eingang. Neue Projekte = neue vHost-Config + Reload, kein neuer Port.
 
-### 4a. HTTPS über mkcert, ein Zertifikat pro Projekt
+### 4a. HTTPS mit eigener lokaler CA, ein Zertifikat pro Projekt
 
-**Entscheidung:** Taurigon erzeugt mit [mkcert](https://github.com/FiloSottile/mkcert) pro Projekt ein Zertifikat für `<name>.localhost` (`ssl/mod.rs`). Ein Wildcard-Zertifikat wird bewusst nicht genutzt, weil Browser `*.localhost` (Wildcard direkt unter einer Top-Level-Domain) ablehnen.
+**Entscheidung:** Taurigon erzeugt mit [rcgen](https://github.com/rustls/rcgen) selbst eine lokale CA (`ssl/ca.rs`) und signiert damit pro Projekt ein Zertifikat für `<name>.localhost` (`ssl/mod.rs`). Ein Wildcard-Zertifikat wird bewusst nicht genutzt, weil Browser `*.localhost` (Wildcard direkt unter einer Top-Level-Domain) ablehnen.
 
-- mkcert wird im `PATH` gesucht (Windows-Einträge unter `/mnt` werden unter WSL übersprungen) und ohne Shell aufgerufen.
-- Zertifikat und Schlüssel liegen unter `~/.local/share/taurigon/certs/` als `<name>.crt.pem` und `<name>.key.pem`. Der Ordner wird auf `0700`, der Schlüssel auf `0600` gesetzt.
+- **CA:** ECDSA P-256, 10 Jahre, `pathlen 0`, unter `~/.local/share/taurigon/ca/` (`0700`, Schlüssel `0600`), nie in einen Container gemountet. Name Constraints erlauben nur DNS `localhost` und schließen alle IP-Adressen aus. Sie entsteht beim ersten Bedarf; eine unvollständige oder defekte CA wird gemeldet und nicht überschrieben.
+- **Projekt-Zertifikate:** 825 Tage, unter `~/.local/share/taurigon/certs/` als `<name>.crt.pem` und `<name>.key.pem` (Ordner `0700`, Schlüssel `0600`).
+- **Erneuern:** Beim Schreiben der vHosts wird ein Zertifikat neu ausgestellt, wenn es älter als die CA-Datei (z. B. noch von mkcert) oder älter als 700 Tage ist (nach Änderungszeit der Datei).
 - Ob ein Projekt HTTPS hat (`https` im Projekt-DTO), ergibt sich allein aus dem Vorhandensein beider Dateien – es gibt dafür keine Spalte in der Datenbank.
-- Beim Anlegen eines Projekts wird das Zertifikat automatisch erzeugt, wenn mkcert vorhanden und die CA installiert ist. Sonst lässt sich HTTPS später pro Projekt auf der Projekte-Seite ein- und ausschalten (`cmd_project_enable_https`, `cmd_project_disable_https`). Beim Deaktivieren und beim Löschen des Projekts werden die Dateien entfernt.
+- Beim Anlegen eines Projekts wird das Zertifikat automatisch erzeugt. HTTPS lässt sich pro Projekt ein- und ausschalten (`cmd_project_enable_https`, `cmd_project_disable_https`). Beim Deaktivieren und beim Löschen des Projekts werden die Dateien entfernt.
 - Der Zertifikatsordner wird read-only nach `/etc/nginx/certs` in den Proxy gemountet (`PROXY_CERTS_DIR` in `web/catalog.rs`; bei SELinux `:ro,Z`). Ein Projekt mit Zertifikat bekommt im vHost zusätzlich `listen 443 ssl`; HTTP bleibt erreichbar, es gibt **keine** Weiterleitung auf HTTPS.
 - Der Default-vHost lauscht auch auf 443 mit `ssl_reject_handshake on`: Für unbekannte Domains bricht der TLS-Handshake ab, statt ein fremdes Zertifikat auszuliefern.
 - Proxy-Container aus älteren Versionen ohne Port-443-Mapping werden beim Start, Neustart, Reload und beim Ein-/Ausschalten von HTTPS automatisch neu erzeugt (nur mit Label `taurigon=true`, siehe [Abschnitt 9](#9-serialisierte-container-aktionen-nur-eigene-container)).
 
-Die lokale CA muss einmalig per `mkcert -install` in den Trust-Store. Das erledigt der Button „CA installieren“ unter Einstellungen → „HTTPS / SSL“: Er öffnet einen Tab im Terminal-Dock und führt dort `mkcert -install` aus, sodass der Nutzer eine eventuelle sudo-Abfrage selbst sieht und beantwortet. Fehlt mkcert, zeigt die Seite Installationsbefehle für Debian/Ubuntu, Fedora und Arch. Den Status liefert `cmd_ssl_status({ refresh? })`.
+**Vertrauen unter Linux** (`ssl/trust.rs`), einmalig unter Einstellungen → „HTTPS / SSL“:
 
-**Windows-Zertifikatsspeicher unter WSL** (`ssl/windows_ca.rs`): Unter WSL läuft der Browser meist unter Windows, `mkcert -install` erreicht aber nur die Linux-Trust-Stores. Ist die CA in Linux vorhanden, liefert `cmd_ssl_status` deshalb zusätzlich:
+- **Systemspeicher:** Der Button öffnet das Terminal-Dock mit `sudo trust anchor …` (Fedora, Arch) bzw. `update-ca-certificates` (Debian). Taurigon ruft selbst kein `sudo` auf. Geprüft wird ohne Root, ob die CA im System-Bundle steht.
+- **NSS (Chrome/Firefox):** `cmd_install_nss_ca` trägt die CA per `certutil` ohne Root in `~/.pki/nssdb` und die Firefox-Profile ein. Flatpak-/Snap-Browser werden nicht erreicht.
+
+**Windows-Zertifikatsspeicher unter WSL** (`ssl/windows_ca.rs`): Unter WSL läuft der Browser meist unter Windows, die Linux-Einträge erreichen ihn aber nicht. Ist die CA vorhanden, liefert `cmd_ssl_status` deshalb zusätzlich:
 
 - `is_wsl` – läuft die App unter WSL?
 - `windows_ca_command` – nur Anzeigetext zum manuellen Kopieren: `certutil.exe -user -addstore Root '<Pfad>'`. Enthält der Windows-Pfad `'`, Steuerzeichen oder Nicht-ASCII, gibt es keinen Text (`null`). Taurigon führt diesen Text nie über eine Shell aus.
@@ -91,14 +95,14 @@ Die lokale CA muss einmalig per `mkcert -install` in den Trust-Store. Das erledi
 **Eintragen:** In „HTTPS / SSL“ erscheint der Unterabschnitt „Windows-Zertifikatsspeicher“ mit Status, Thumbprint und dem Button „CA in Windows eintragen“. Er ruft `cmd_install_windows_ca()` auf (liefert den neu geprüften SSL-Status). Das Backend führt `certutil.exe -user -addstore Root <Pfad>` direkt per Argumentliste aus – ohne Shell und ohne Terminal-Dock, mit 120 s Timeout (`INSTALL_TIMEOUT`). Grund: Shells wie fish und tcsh werten `\\` bzw. `!` auch in einfachen Anführungszeichen aus, ein Windows-Pfad (`\\wsl.localhost\…`) hätte den Befehl verfälscht. `-user` schreibt in den Store des Windows-Benutzers und braucht keine Admin-Rechte. Windows zeigt einen Bestätigungsdialog; der Nutzer vergleicht den Thumbprint und bestätigt mit „Ja“. Danach muss der Browser komplett neu gestartet werden. Abbruch, Timeout oder ein Startfehler (inkl. WSL-Interop, siehe [Abschnitt 10](#10-urls-und-ordner-öffnen-über-xdg-open)) ergeben eine verständliche Meldung.
 
 - **certutil-Pfad:** `certutil.exe` wird über einen absoluten Pfad aufgerufen, nicht über den `PATH`: `wslpath -u 'C:\Windows\System32\certutil.exe'`, Fallback `/mnt/c/Windows/System32/certutil.exe`. Das funktioniert auch mit `appendWindowsPath=false`.
-- **Vertrauensprüfung:** CAROOT wird vor dem Aufruf von `wslpath -w` kanonisiert. Das CAROOT-Verzeichnis und `rootCA.pem` müssen dem eigenen Benutzer gehören und dürfen nicht für Gruppe oder andere beschreibbar sein (`trust_problem`). Sonst setzt der Status `windows_ca_blocked_reason`, es gibt keinen `windows_ca_command`, der Button wird ausgeblendet und `cmd_install_windows_ca` lehnt ab – ein anderer Benutzer soll keine eigene CA unterschieben können.
+- **Vertrauensprüfung:** Der CA-Ordner wird vor dem Aufruf von `wslpath -w` kanonisiert. Das CA-Verzeichnis und `rootCA.pem` müssen dem eigenen Benutzer gehören und dürfen nicht für Gruppe oder andere beschreibbar sein (`trust_problem`). Sonst setzt der Status `windows_ca_blocked_reason`, es gibt keinen `windows_ca_command`, der Button wird ausgeblendet und `cmd_install_windows_ca` lehnt ab – ein anderer Benutzer soll keine eigene CA unterschieben können.
 - **Prozesse:** `wslpath` und `certutil.exe` laufen über `run_captured` in `system/process.rs` (ohne Shell, mit Timeout, stdout per Drain-Thread).
 
-> **Achtung:** Wer `rootCA-key.pem` (privater Schlüssel der CA im CAROOT) lesen kann, kann für alle Browser, die der CA vertrauen, gültige Zertifikate ausstellen – unter WSL nach dem Eintragen auch für die Windows-Browser. Die Datei nie teilen oder in ein Repository legen.
+> **Achtung:** Wer `rootCA-key.pem` (privater Schlüssel der CA) lesen kann, kann für alle Browser, die der CA vertrauen, gültige Zertifikate ausstellen – unter WSL nach dem Eintragen auch für die Windows-Browser. Die Datei nie teilen oder in ein Repository legen.
 
-**Einschränkung:** „CA installiert“ heißt nur, dass `rootCA.pem` im Verzeichnis von `mkcert -CAROOT` liegt. Ob die CA tatsächlich im System- oder Browser-Trust-Store (NSS/Firefox) eingetragen ist, prüft Taurigon nicht – ohne Root und Zusatz-Tools geht das nicht zuverlässig. Wurde die CA nur erzeugt, aber nicht installiert, zeigt der Browser trotzdem eine Warnung. Nur unter WSL wird zusätzlich der Windows-Speicher des Benutzers geprüft (siehe oben).
+**Einschränkung:** Browser mit eigenem Zertifikatsspeicher außerhalb der genannten (Flatpak, Snap) prüft Taurigon nicht.
 
-**Begründung:** mkcert erzeugt Zertifikate ohne Root und ohne eigene CA-Logik in Taurigon. Pro-Projekt-Zertifikate umgehen die Wildcard-Einschränkung der Browser; der Trust-Store-Eintrag ist der einzige Schritt, der ggf. sudo braucht, und bleibt deshalb sichtbar in der Hand des Nutzers.
+**Begründung:** Eine eigene CA braucht kein externes Tool und muss nur einmal eingetragen werden – selbstsignierte Zertifikate pro Projekt müsste man jedes Mal neu bestätigen. Der Systemspeicher ist der einzige Schritt, der sudo braucht, und bleibt deshalb sichtbar in der Hand des Nutzers.
 
 ### 5. Feature-Detection statt Distro-Detection
 
@@ -126,10 +130,10 @@ Die lokale CA muss einmalig per `mkcert -install` in den Trust-Store. Das erledi
 | DB-/Benutzername | `^[A-Za-z_][A-Za-z0-9_]{0,62}$` | `database/mod.rs` (`validate_ident`) |
 | DB-Passwort | nicht leer, keine Steuerzeichen; wird escaped | `database/mod.rs` (`validate_password`) |
 | URL für „Im Browser öffnen“ | Allowlist: Schema `http://`/`https://` (kleingeschrieben); Host `localhost`, `*.localhost` (Labels `a-z0-9-`) oder `127.0.0.1`; Port optional, 1–65535; Pfad/Query/Fragment nur `[A-Za-z0-9._~/?#=&%-]`, `%` nur mit zwei Hex-Ziffern; kein `@`. Übergabe an `xdg-open` als einzelnes Argument ohne Shell | `system/open.rs` (`validate_url`), aufgerufen in `cmd_open_url` |
-| CA für Windows (nur WSL) | CAROOT kanonisiert; Verzeichnis und `rootCA.pem` gehören dem eigenen Benutzer, nicht für Gruppe/andere beschreibbar; `certutil.exe` per absolutem Pfad und Argumentliste | `ssl/windows_ca.rs` (`trust_problem`, `certutil_path`, `addstore_args`) |
+| CA für Windows (nur WSL) | CA-Ordner kanonisiert; Verzeichnis und `rootCA.pem` gehören dem eigenen Benutzer, nicht für Gruppe/andere beschreibbar; `certutil.exe` per absolutem Pfad und Argumentliste | `ssl/windows_ca.rs` (`trust_problem`, `certutil_path`, `addstore_args`) |
 | Windows-Pfad im Anzeigetext `windows_ca_command` | nur druckbares ASCII, kein `'`; sonst kein Text | `ssl/windows_ca.rs` (`is_safe_windows_path`) |
 | Host-Port (Dienste, `proxy`, `proxy_https`) | 1024–65535, keine Kollision mit anderen Taurigon-Diensten, frei auf `127.0.0.1` | `ports/mod.rs` (`validate_port`) |
-| Projektname für Zertifikate | wie Projektname; landet in `<name>.crt.pem`/`<name>.key.pem` und als Argument für mkcert (ohne Shell) | `ssl/mod.rs` (`create_cert`, `remove_cert`) |
+| Projektname für Zertifikate | wie Projektname; landet in `<name>.crt.pem`/`<name>.key.pem` und als DNS-Name im Zertifikat | `ssl/mod.rs` (`create_cert`, `remove_cert`) |
 | Startbefehl im Terminal-Dock | nur druckbares ASCII, eine Zeile; sonst wird nichts gesendet | `src/lib/stores/terminals.js` (`startupInput`) |
 | Web-Komponente | `proxy`, `php82` … `php86` (aus `PHP_VERSIONS` abgeleitet) | `web/catalog.rs` (`WebComponent::from_id`) |
 
@@ -212,7 +216,9 @@ taurigon/
     │   │   ├── catalog.rs        #   Images, Standard-Ports, PHP-Versionen, Komponenten
     │   │   └── vhost.rs          #   Nginx-vHost-Generator
     │   ├── ssl/                  # SSL-Zertifikate
-    │   │   ├── mod.rs            #   mkcert-Aufrufe, CA-Status, Zertifikatsdateien
+    │   │   ├── mod.rs            #   CA-Status, Zertifikatsdateien, Erneuern
+    │   │   ├── ca.rs             #   eigene lokale CA
+    │   │   ├── trust.rs          #   Systemspeicher und NSS unter Linux
     │   │   └── windows_ca.rs     #   CA im Windows-Zertifikatsspeicher (nur WSL)
     │   ├── terminal/             # Integriertes Terminal
     │   │   └── mod.rs            #   TerminalManager (PTY)
@@ -238,7 +244,8 @@ Quelldateien (siehe [DEVELOPMENT.md](DEVELOPMENT.md#tests-schreiben)).
 ├── taurigon.db           # SQLite: Projekt-Metadaten, Port-Overrides
 ├── projects/             # Projekt-Dateien
 │   └── <name>/
-├── certs/                # mkcert-Zertifikate (0700), read-only im Proxy
+├── ca/                   # lokale CA (0700), rootCA-key.pem (0600)
+├── certs/                # Projekt-Zertifikate (0700), read-only im Proxy
 │   ├── <name>.crt.pem
 │   └── <name>.key.pem    # privater Schlüssel (0600)
 ├── nginx/
@@ -269,7 +276,7 @@ Aus demselben Grund ersetzt `ConfirmDialog.svelte` das native `confirm()`. Die K
 
 ### Terminal-Dock mit Startbefehl
 
-`openTerminal(title, cwd, { command })` in `src/lib/stores/terminals.js` öffnet einen neuen Tab im Terminal-Dock. Ein optionaler `command` wird nach dem Start der Shell einmal eingegeben (genutzt für „CA installieren“ → `mkcert -install`). Erlaubt ist nur eine Zeile aus druckbaren ASCII-Zeichen (`startupInput`); enthält der Befehl Zeilenumbrüche, Steuerzeichen, Escape-Sequenzen oder Nicht-ASCII, wird nichts gesendet.
+`openTerminal(title, cwd, { command })` in `src/lib/stores/terminals.js` öffnet einen neuen Tab im Terminal-Dock. Ein optionaler `command` wird nach dem Start der Shell einmal eingegeben (genutzt für „In Systemspeicher eintragen“ → `sudo trust anchor …`). Erlaubt ist nur eine Zeile aus druckbaren ASCII-Zeichen (`startupInput`); enthält der Befehl Zeilenumbrüche, Steuerzeichen, Escape-Sequenzen oder Nicht-ASCII, wird nichts gesendet.
 
 ### Dienste-Seite und Web-Stack
 
@@ -288,10 +295,10 @@ Taurigon ist auf minimale Rechte ausgelegt:
 | Container starten/stoppen | ❌ | Rootless Podman/Docker |
 | `.localhost`-Auflösung | ❌ | `systemd-resolved` |
 | Proxy- und Dienst-Ports (Standard 8080, 8443 usw.) | ❌ | High-Ports (≥ 1024, anpassbar), nur an `127.0.0.1` gebunden |
-| SSL-Zertifikate pro Projekt | ❌ | mkcert im User-Kontext, Dateien unter `~/.local/share/taurigon/certs/` |
-| Lokale CA in den Trust-Store (`mkcert -install`) | ⚠️ ggf. (System-Store) | einmalig, vom Nutzer im Terminal-Dock ausgeführt; Taurigon ruft kein sudo selbst auf |
+| SSL-Zertifikate pro Projekt | ❌ | im App-Prozess erzeugt, Dateien unter `~/.local/share/taurigon/certs/` |
+| Lokale CA in die Linux-Trust-Stores | ⚠️ ggf. (System-Store) | einmalig, vom Nutzer im Terminal-Dock ausgeführt; Taurigon ruft kein sudo selbst auf |
 | Lokale CA in den Windows-Zertifikatsspeicher (nur WSL) | ❌ (keine Windows-Admin-Rechte) | `cmd_install_windows_ca`: `certutil.exe -user -addstore Root <Pfad>` per Argumentliste ohne Shell, Store des Windows-Benutzers; Windows fragt per Dialog nach (Thumbprint vergleichen). Nur für eine CA, die dem eigenen Benutzer gehört und nicht für andere beschreibbar ist |
 | URLs und Ordner öffnen | ❌ | `xdg-open` im User-Kontext (unter WSL weiter an Windows) |
 | Datenpersistenz | ❌ | User-Volumes unter `~/.local/share` |
 
-Die einzigen potenziellen Root-Schritte sind die **einmalige Installation** der Container-Engine, der Tauri-System-Dependencies und von mkcert sowie das einmalige `mkcert -install` – das ist normale Software-Installation bzw. Einrichtung, keine Laufzeit-Anforderung. Fällt unter WSL das Starten von Windows-Programmen aus (WSL-Interop), kann zusätzlich `sudo systemctl restart systemd-binfmt` nötig werden; alternativ genügt in Windows `wsl --shutdown` (siehe [Abschnitt 10](#10-urls-und-ordner-öffnen-über-xdg-open)).
+Die einzigen potenziellen Root-Schritte sind die **einmalige Installation** der Container-Engine, und der Tauri-System-Dependencies sowie das einmalige Eintragen der CA in den Systemspeicher – das ist normale Software-Installation bzw. Einrichtung, keine Laufzeit-Anforderung. Fällt unter WSL das Starten von Windows-Programmen aus (WSL-Interop), kann zusätzlich `sudo systemctl restart systemd-binfmt` nötig werden; alternativ genügt in Windows `wsl --shutdown` (siehe [Abschnitt 10](#10-urls-und-ordner-öffnen-über-xdg-open)).

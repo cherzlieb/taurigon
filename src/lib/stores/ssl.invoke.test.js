@@ -97,7 +97,7 @@ test("setProjectHttps(false) ruft cmd_project_disable_https mit { name }", async
 
 test("setProjectHttps liefert null bei Backend-Fehler und gibt die Sperre frei", async () => {
   responses.cmd_project_enable_https = () => {
-    throw "mkcert wurde nicht gefunden.";
+    throw "Die lokale CA ist defekt.";
   };
   const original = console.error;
   console.error = () => {};
@@ -120,16 +120,15 @@ test("setProjectHttps ignoriert Doppelklicks, solange das Projekt beschäftigt i
 
 test("loadSslStatus ruft cmd_ssl_status ohne Argumente und übernimmt das DTO", async () => {
   const dto = {
-    mkcert_available: true,
-    mkcert_version: "v1.4.4",
-    ca_root: "/home/u/.local/share/mkcert",
-    ca_installed: false,
+    ca_root: "/home/u/.local/share/taurigon/ca",
+    system_trusted: false,
+    nss_trusted: false,
   };
   responses.cmd_ssl_status = dto;
   await ssl.loadSslStatus();
   assert.deepEqual(calls, [{ cmd: "cmd_ssl_status", args: {} }]);
   assert.deepEqual(get(ssl.sslStatus), dto);
-  assert.equal(ssl.sslState(get(ssl.sslStatus)), "no_ca");
+  assert.equal(ssl.sslState(get(ssl.sslStatus)), "untrusted");
   assert.equal(get(ssl.sslLoading), false);
 });
 
@@ -213,18 +212,17 @@ test("setProxyHttpsPort ist gesperrt, solange der Webserver beschäftigt ist", a
   }
 });
 
-test("openTerminal übernimmt den Startbefehl (CA installieren)", () => {
+test("openTerminal übernimmt den Startbefehl (CA eintragen)", () => {
+  const command = "sudo trust anchor '/home/u/ca/rootCA.pem'";
   const before = get(terminals.terminalSessions).length;
-  const id = terminals.openTerminal("mkcert", "", {
-    command: ssl.CA_INSTALL_COMMAND,
-  });
+  const id = terminals.openTerminal("CA", "", { command });
   const session = get(terminals.terminalSessions).find((s) => s.id === id);
-  assert.equal(session?.command, "mkcert -install");
+  assert.equal(session?.command, command);
   assert.equal(session?.cwd, "");
   assert.equal(get(terminals.activeTerminalId), id);
   assert.equal(get(terminals.terminalCollapsed), false);
   assert.equal(get(terminals.terminalSessions).length, before + 1);
-  assert.equal(terminals.startupInput(session?.command), "mkcert -install\r");
+  assert.equal(terminals.startupInput(session?.command), `${command}\r`);
 
   // Ohne Startbefehl: kein `command`-Feld → Terminal.svelte sendet nichts.
   const plain = terminals.openTerminal("shell");
@@ -238,13 +236,10 @@ test("openTerminal übernimmt den Startbefehl (CA installieren)", () => {
 
 test("loadSslStatus({ refresh: true }) ruft cmd_ssl_status mit { refresh: true }", async () => {
   const dto = {
-    mkcert_available: true,
-    mkcert_version: "v1.4.4",
-    ca_root: "/home/u/.local/share/mkcert",
-    ca_installed: true,
+    ca_root: "/home/u/.local/share/taurigon/ca",
     is_wsl: true,
     windows_ca_command:
-      "certutil.exe -user -addstore Root '\\\\wsl.localhost\\Ubuntu\\home\\u\\.local\\share\\mkcert\\rootCA.pem'",
+      "certutil.exe -user -addstore Root '\\\\wsl.localhost\\Ubuntu\\home\\u\\.local\\share\\taurigon\\ca\\rootCA.pem'",
     windows_ca_installed: null,
   };
   responses.cmd_ssl_status = dto;
@@ -258,20 +253,17 @@ test("loadSslStatus({ refresh: true }) ruft cmd_ssl_status mit { refresh: true }
 });
 
 test("ensureSslStatus lädt ohne refresh (Backend-Cache bleibt aktiv)", async () => {
-  responses.cmd_ssl_status = { mkcert_available: false, mkcert_version: null, ca_root: null, ca_installed: false };
+  responses.cmd_ssl_status = { ca_root: null, ca_error: "defekt" };
   await ssl.ensureSslStatus();
   assert.deepEqual(calls, [{ cmd: "cmd_ssl_status", args: {} }]);
 });
 
 /** SslStatus unter WSL (wie vom Backend). */
 const wslStatus = (over = {}) => ({
-  mkcert_available: true,
-  mkcert_version: "v1.4.4",
-  ca_root: "/home/u/.local/share/mkcert",
-  ca_installed: true,
+  ca_root: "/home/u/.local/share/taurigon/ca",
   is_wsl: true,
   windows_ca_command:
-    "certutil.exe -user -addstore Root '\\\\wsl.localhost\\Ubuntu\\home\\u\\.local\\share\\mkcert\\rootCA.pem'",
+    "certutil.exe -user -addstore Root '\\\\wsl.localhost\\Ubuntu\\home\\u\\.local\\share\\taurigon\\ca\\rootCA.pem'",
   windows_ca_installed: false,
   windows_ca_blocked_reason: null,
   ca_thumbprint: "CFDD34AB 5CF1A3F5 0011AABB CCDDEEFF 01234567",
@@ -319,4 +311,13 @@ test("installWindowsCa ignoriert Doppelklicks, solange ein Aufruf läuft", async
   resolve(wslStatus({ windows_ca_installed: true }));
   assert.equal(await first, true);
   assert.equal(get(ssl.windowsCaBusy), false);
+});
+
+test("installNssCa ruft cmd_install_nss_ca und übernimmt den Status", async () => {
+  const after = { ca_root: "/x", nss_trusted: true };
+  responses.cmd_install_nss_ca = after;
+  assert.equal(await ssl.installNssCa(), true);
+  assert.deepEqual(calls, [{ cmd: "cmd_install_nss_ca", args: {} }]);
+  assert.deepEqual(get(ssl.sslStatus), after);
+  assert.equal(get(ssl.nssCaBusy), false);
 });
