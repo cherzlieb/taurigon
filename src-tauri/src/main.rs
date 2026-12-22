@@ -75,6 +75,7 @@ fn main() {
             commands::cmd_install_nss_ca,
             commands::cmd_php_tools,
             commands::cmd_set_project_php_env,
+            commands::cmd_project_shell_command,
             commands::cmd_project_enable_https,
             commands::cmd_project_disable_https,
             commands::cmd_list_web_components,

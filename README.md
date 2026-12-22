@@ -52,7 +52,7 @@ eine aufgeräumte grafische Oberfläche.
   Taurigon sie per Klick in den Windows-Zertifikatsspeicher
   ein
 - **Datenbank-Wizard** – Datenbanken und Benutzer in MariaDB/PostgreSQL anlegen
-- **Integriertes Terminal** – Dock mit Tabs, Shell im Projektverzeichnis
+- **Integriertes Terminal** – Dock mit Tabs, Shell im PHP-Container eines Projekts
 - **Einstellungen** – Projekt-Standards, Terminal, Fenster und Skalierung
   (Klein 100 %, Mittel 125 %, Groß 150 % oder eigener Wert 100–250 %),
   Engine-Wahl
@@ -98,14 +98,15 @@ Bauen als root im Container; nur Zeilen eintragen, denen du vertraust.
 
 Datenbanken erreicht PHP über den Container-Namen (`taurigon-mariadb`,
 `taurigon-postgres`, `taurigon-redis`) und den Standard-Port, nicht über
-`localhost`. Composer läuft im Container:
+`localhost`.
+
+Composer (ebenso `npm` und `wp`, falls angekreuzt) läuft im Container: Auf der
+Projekte-Seite öffnet **Container** beim Projekt ein Terminal direkt dort, im
+Projektordner:
 
 ```bash
-podman exec -it --user www-data -e HOME=/tmp -w /var/www/<projekt> taurigon-php86-<projekt> composer install
+composer require monolog/monolog
 ```
-
-Mit Docker statt `--user www-data` die Option `--user "$(id -u):$(id -g)"`
-verwenden, sonst gehören die Dateien nicht dir.
 
 ---
 

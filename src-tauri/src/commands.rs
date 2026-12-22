@@ -702,6 +702,28 @@ pub async fn cmd_set_project_php_env(
     find_project(&state, &name)
 }
 
+/// Liefert den Befehl für eine Shell im PHP-Container eines Projekts (das
+/// Frontend führt ihn im Terminal-Dock aus).
+///
+/// # Errors
+/// Projekt unbekannt oder Container läuft nicht.
+#[tauri::command]
+pub async fn cmd_project_shell_command(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<String, String> {
+    let projects = {
+        let conn = state.db();
+        ProjectManager::new(&conn).list()?
+    };
+    let info = state.system_info().await;
+    let engine = create_engine(&info).map_err(|e| e.to_string())?;
+    WebManager::new(engine.as_ref())
+        .shell_command(&name, &projects)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Öffnet eine URL im Standardbrowser (via `xdg-open`, siehe
 /// [`crate::system::open`]; unter WSL öffnen die xdg-utils den
 /// Windows-Standardbrowser).

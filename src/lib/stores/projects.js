@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { confirmDialog } from "#lib/stores/dialog";
 import { toast, errorText } from "#lib/stores/toast";
 import { projectUrl } from "#lib/stores/ssl";
+import { openTerminal } from "#lib/stores/terminals";
 
 /**
  * @typedef {object} Project
@@ -199,6 +200,21 @@ export async function deleteProjects(items) {
 }
 
 /**
+ * Ist die Seite eines Projekts erreichbar? Der Webserver muss laufen, bei
+ * PHP-Projekten zusätzlich der eigene Container.
+ * @param {{ name: string; project_type: string }} project
+ * @param {boolean} proxyRunning
+ * @param {{ id: string; state: string }[]} components Web-Komponenten.
+ */
+export function isProjectOnline(project, proxyRunning, components) {
+  if (!proxyRunning) return false;
+  if (project.project_type !== "php") return true;
+  return components.some(
+    (c) => c.id === `php-${project.name}` && c.state === "running",
+  );
+}
+
+/**
  * Filtert Projekte nach Name oder Domain (Groß-/Kleinschreibung egal).
  * Ein leerer Suchtext liefert alle Projekte.
  * @param {Project[]} list
@@ -232,6 +248,21 @@ export async function updateProjectPhp(id, phpVersion) {
   } finally {
     // Auch nach einem Fehler neu laden – die Version kann gespeichert sein.
     await loadProjects();
+  }
+}
+
+/**
+ * Öffnet im Terminal-Dock eine Shell im PHP-Container eines Projekts.
+ * @param {Project} project
+ */
+export async function openContainerShell(project) {
+  try {
+    const command = /** @type {string} */ (
+      await invoke("cmd_project_shell_command", { name: project.name })
+    );
+    openTerminal(`${project.name} (PHP)`, project.path, { command });
+  } catch (e) {
+    toast.error(errorText("Container-Terminal konnte nicht geöffnet werden", e));
   }
 }
 

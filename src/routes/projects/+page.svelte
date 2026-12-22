@@ -43,8 +43,14 @@
     startWeb,
     stopWeb,
     openProject,
+    openContainerShell,
+    isProjectOnline,
   } from "#lib/stores/projects";
-  import { webStackLocked } from "#lib/stores/services";
+  import {
+    webStackLocked,
+    webComponents,
+    loadWebComponents,
+  } from "#lib/stores/services";
   import {
     sslStatus,
     ensureSslStatus,
@@ -62,7 +68,6 @@
     defaultProjectType,
     defaultPhpVersion,
   } from "#lib/stores/settings";
-  import { openTerminal } from "#lib/stores/terminals";
   import {
     phpVersionOptions,
     findPhpVersion,
@@ -144,6 +149,8 @@
         projectType,
         projectType === "php" ? phpVersion : null,
       );
+      // Der neue Container entsteht erst nach dem Laden der Projektliste.
+      loadWebComponents();
       name = ""; // Formular zurücksetzen
       formOpen = false;
     } catch (e) {
@@ -211,6 +218,21 @@
     } finally {
       savingPhpId = null;
     }
+  }
+
+  // ---- Laufzeitstatus je Projekt ------------------------------------------
+
+  // Neu abfragen, wenn sich Projekte oder der Webserver geändert haben
+  // (nicht mitten im Start/Stopp).
+  $: refreshStates($projects, $webRunning, $webBusy);
+
+  /**
+   * @param {unknown} _projects
+   * @param {boolean} _running
+   * @param {boolean} busy
+   */
+  function refreshStates(_projects, _running, busy) {
+    if (!busy) loadWebComponents();
   }
 
   // ---- PHP-Umgebung eines Projekts -----------------------------------------
@@ -476,7 +498,7 @@
     </div>
   {/if}
 
-  <!-- Hinweis: HTTPS nicht verfügbar (erscheint nach Klick auf das Schloss) -->
+  <!-- Hinweis: HTTPS nicht verfügbar (erscheint nach Klick auf http/https) -->
   {#if httpsHint}
     <div
       class="mb-3 flex items-start justify-between gap-3 rounded-lg border
@@ -558,6 +580,7 @@
 
     <div class="space-y-3">
       {#each visibleProjects as project (project.id)}
+        {@const online = isProjectOnline(project, $webRunning, $webComponents)}
         {@const phpStatus =
           project.project_type === "php"
             ? projectPhpStatus($phpVersions, project.php_version)
@@ -579,16 +602,19 @@
               />
             {/if}
             <div
-              class="flex h-10 w-10 shrink-0 items-center justify-center
-                     rounded-lg bg-accent-600/10 text-accent-600"
+              class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg
+                     {online
+                ? 'bg-status-running/10 text-status-running'
+                : 'bg-gray-100 text-gray-400 dark:bg-gray-800'}"
+              title={online ? "Läuft" : "Läuft nicht"}
             >
-              <FolderGit2 size={20} />
+              <Globe size={20} aria-hidden="true" />
+              <span class="sr-only">{online ? "Läuft" : "Läuft nicht"}</span>
             </div>
             <div class="min-w-0">
-              <p class="truncate font-semibold">{project.name}</p>
-              <div class="flex flex-wrap items-center gap-2 text-xs text-gray-500">
-                <span class="flex items-center gap-1">
-                  <Globe size={12} />
+              <div class="mb-0.5 flex min-w-0 flex-wrap items-center gap-x-2">
+                <p class="truncate font-semibold">{project.name}</p>
+                <span class="flex items-center gap-1 text-xs text-gray-500">
                   {project.domain}
                   <CopyButton
                     value={urlOf(project, $proxyPort, $proxyHttpsPort)}
@@ -596,16 +622,31 @@
                     size={12}
                   />
                 </span>
-
-                {#if project.https}
-                  <span
-                    class="flex items-center gap-1 rounded-sm bg-status-running/10
-                           px-1.5 py-0.5 text-status-running"
-                    title="HTTPS aktiv (Port {$proxyHttpsPort ?? DEFAULT_HTTPS_PORT})"
-                  >
-                    <Lock size={11} aria-hidden="true" /> HTTPS
-                  </span>
-                {/if}
+              </div>
+              <div class="flex flex-wrap items-center gap-2 text-xs text-gray-500">
+                <button
+                  class="flex items-center gap-1 rounded-sm px-1.5 py-0.5 font-medium
+                         transition disabled:opacity-60
+                         {project.https
+                    ? 'bg-status-running/10 text-status-running hover:bg-status-running/20'
+                    : 'bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700'}"
+                  on:click={() => toggleHttps(project)}
+                  disabled={$httpsBusy[project.name]}
+                  aria-pressed={!!project.https}
+                  title={project.https
+                    ? `HTTPS aktiv (Port ${$proxyHttpsPort ?? DEFAULT_HTTPS_PORT}) – klicken für HTTP`
+                    : (httpsBlockedReason(ssl) ?? httpsTrustHint(ssl) ?? "Klicken für HTTPS")}
+                  aria-label="HTTPS für {project.name}"
+                >
+                  {#if $httpsBusy[project.name]}
+                    <RotateCw size={11} class="animate-spin" aria-hidden="true" />
+                  {:else if project.https}
+                    <Lock size={11} aria-hidden="true" />
+                  {:else}
+                    <LockOpen size={11} aria-hidden="true" />
+                  {/if}
+                  {project.https ? "https" : "http"}
+                </button>
 
                 {#if project.project_type === "php"}
                   {#if editingPhpId === project.id}
@@ -653,6 +694,18 @@
                     Statisch
                   </span>
                 {/if}
+                {#if project.project_type === "php"}
+                  <button
+                    class="flex items-center gap-1 rounded-sm bg-gray-100 px-1.5
+                           py-0.5 transition hover:bg-gray-200
+                           dark:bg-gray-800 dark:hover:bg-gray-700"
+                    on:click={() => openContainerShell(project)}
+                    title="Terminal im PHP-Container (composer, npm, wp …)"
+                    aria-label="Terminal im PHP-Container von {project.name} öffnen"
+                  >
+                    <SquareTerminal size={11} aria-hidden="true" /> Container
+                  </button>
+                {/if}
                 {#if phpStatus}
                   <span
                     class="rounded-sm px-1.5 py-0.5
@@ -679,28 +732,6 @@
             >
               <ExternalLink size={15} /> Öffnen
             </button>
-            <button
-              class="flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm
-                     font-medium transition disabled:opacity-50
-                     {project.https
-                ? 'bg-status-running/10 text-status-running hover:bg-status-running/20'
-                : 'bg-gray-200 hover:bg-gray-300 dark:bg-gray-800 dark:hover:bg-gray-700'}"
-              on:click={() => toggleHttps(project)}
-              disabled={$httpsBusy[project.name]}
-              aria-pressed={!!project.https}
-              title={project.https
-                ? "HTTPS deaktivieren"
-                : (httpsBlockedReason(ssl) ?? httpsTrustHint(ssl) ?? "HTTPS aktivieren")}
-              aria-label="HTTPS für {project.name}"
-            >
-              {#if $httpsBusy[project.name]}
-                <RotateCw size={15} class="animate-spin" />
-              {:else if project.https}
-                <Lock size={15} />
-              {:else}
-                <LockOpen size={15} />
-              {/if}
-            </button>
             {#if project.project_type === "php"}
               <button
                 class="flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm
@@ -724,16 +755,6 @@
               aria-label="{project.name} im Editor öffnen"
             >
               <CodeXml size={15} />
-            </button>
-            <button
-              class="flex items-center gap-1.5 rounded-lg bg-gray-200 px-3 py-2
-                     text-sm font-medium transition hover:bg-gray-300
-                     dark:bg-gray-800 dark:hover:bg-gray-700"
-              on:click={() => openTerminal(project.name, project.path)}
-              title="Terminal öffnen"
-              aria-label="Terminal für {project.name} öffnen"
-            >
-              <SquareTerminal size={15} />
             </button>
             <button
               class="flex items-center gap-1.5 rounded-lg bg-gray-200 px-3 py-2
