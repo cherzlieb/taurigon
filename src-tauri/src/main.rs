@@ -74,6 +74,7 @@ fn main() {
             commands::cmd_web_status,
             commands::cmd_reload_web,
             commands::cmd_open_url,
+            commands::cmd_open_repository,
             commands::cmd_proxy_port,
             commands::cmd_set_proxy_port,
             commands::cmd_proxy_https_port,

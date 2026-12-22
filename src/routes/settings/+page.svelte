@@ -1,4 +1,6 @@
 <script>
+  import { getVersion } from "@tauri-apps/api/app";
+  import { invoke } from "@tauri-apps/api/core";
   import { onMount, tick } from "svelte";
   import {
     Check,
@@ -10,6 +12,7 @@
     TriangleAlert,
     ShieldCheck,
     SquareTerminal,
+    ExternalLink,
   } from "@lucide/svelte";
   import { theme } from "#lib/stores/theme";
   import { accent, ACCENT_COLORS } from "#lib/stores/accent";
@@ -287,7 +290,20 @@
     );
   }
 
+  let appVersion = "";
+
+  async function openRepository() {
+    try {
+      await invoke("cmd_open_repository");
+    } catch (e) {
+      toast.error(errorText("Repository konnte nicht geöffnet werden", e));
+    }
+  }
+
   onMount(async () => {
+    getVersion()
+      .then((v) => (appVersion = v))
+      .catch(() => {});
     ensureSystemInfo();
     ensureSslStatus();
     loadPhpVersions();
@@ -1011,4 +1027,17 @@
       </div>
     </div>
   </section>
+
+  <footer class="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500">
+    <span>Taurigon {appVersion}</span>
+    <button
+      class="flex items-center gap-1 underline underline-offset-2
+             hover:text-gray-700 dark:hover:text-gray-300"
+      on:click={openRepository}
+      title="https://github.com/cherzlieb/taurigon"
+    >
+      <ExternalLink size={12} aria-hidden="true" />
+      Quellcode auf GitHub
+    </button>
+  </footer>
 </main>

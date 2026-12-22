@@ -16,6 +16,7 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ### Hinzugefügt
 
+- Einstellungen: ganz unten Version von Taurigon und Link zum Repository
 - Live-Anzeige beim Image-Download und -Bauen: aktueller Vorgang, letzte
   Ausgabezeile und beim Bauen „Schritt x von y“
 
