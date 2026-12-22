@@ -9,6 +9,10 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+---
+
+## [0.9.0] – 2026-12-22
+
 ### Hinzugefügt
 
 - Projekte-Seite: „Container“ öffnet ein Terminal im PHP-Container des
