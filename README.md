@@ -7,7 +7,7 @@ inspiriert von Laragon, gebaut für Linux, ohne Root-Rechte.
 
 [![Status](https://img.shields.io/badge/status-in%20development-orange)]()
 [![Tauri](https://img.shields.io/badge/Tauri-2-blue)]()
-[![License](https://img.shields.io/badge/license-MIT-green)]()
+[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 </div>
 
