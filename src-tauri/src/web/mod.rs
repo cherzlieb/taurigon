@@ -313,6 +313,16 @@ impl<'a> WebManager<'a> {
         Ok(running)
     }
 
+    /// Läuft ein PHP-Container des Projekts, gleich welcher Version?
+    async fn has_running_php(&self, project: &Project) -> EngineResult<bool> {
+        for name in all_php_container_names(&project.name) {
+            if self.engine.container_status(&name).await?.state == ContainerState::Running {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Stellt die Container aller PHP-Projekte sicher und sammelt die
     /// Fehlermeldungen (`name: Fehler`).
     async fn ensure_all_php(&self, projects: &[Project]) -> Vec<String> {
@@ -647,7 +657,8 @@ impl<'a> WebManager<'a> {
 
     /// Lädt die vHost-Konfiguration neu (ohne Container-Neustart).
     ///
-    /// Schreibt alle vHosts neu, stellt benötigte PHP-FPM-Container sicher
+    /// Schreibt alle vHosts neu, stellt die PHP-FPM-Container der laufenden
+    /// Projekte und des neu angelegten sicher (gestoppte bleiben gestoppt)
     /// und führt `nginx -s reload` aus – aber **nur**, wenn der Proxy läuft.
     /// Läuft er nicht, passiert nichts (die Configs sind aber geschrieben).
     /// Ein laufender, veralteter Proxy (ohne HTTPS-Mapping) wird statt des
@@ -656,7 +667,14 @@ impl<'a> WebManager<'a> {
     /// # Arguments
     /// * `projects`    - Aktuelle Projektliste.
     /// * `proxy_ports` - Effektive Host-Ports (für ein Neuerzeugen).
-    pub async fn reload(&self, projects: &[Project], proxy_ports: ProxyPorts) -> EngineResult<()> {
+    /// * `created`     - Gerade angelegtes Projekt, dessen Container starten
+    ///   soll.
+    pub async fn reload(
+        &self,
+        projects: &[Project],
+        proxy_ports: ProxyPorts,
+        created: Option<&str>,
+    ) -> EngineResult<()> {
         self.ensure_dirs();
 
         // Ohne laufenden Proxy nur die Configs schreiben.
@@ -664,8 +682,15 @@ impl<'a> WebManager<'a> {
             return self.write_all_vhosts(projects, None);
         }
 
-        // Neue Projekte, Versionen oder Tools brauchen neue Container.
-        let failed = self.ensure_all_php(projects).await;
+        // Das neue Projekt braucht seinen Container, laufende eventuell einen
+        // neuen (andere Version oder Tools).
+        let mut wanted = Vec::new();
+        for project in php_projects(projects) {
+            if created == Some(project.name.as_str()) || self.has_running_php(project).await? {
+                wanted.push(project.clone());
+            }
+        }
+        let failed = self.ensure_all_php(&wanted).await;
         self.write_all_vhosts(projects, Some(&self.running_php(projects).await?))?;
 
         if !self.recreate_proxy_if_outdated(proxy_ports).await? {
@@ -2234,7 +2259,7 @@ mod tests {
         let dir = TempDir::new("reload-outdated");
         let ports = free_ports();
         dir.manager(&engine)
-            .reload(&[project("site", "static", None)], ports)
+            .reload(&[project("site", "static", None)], ports, None)
             .await
             .unwrap();
         let calls = engine.calls();
@@ -2255,7 +2280,7 @@ mod tests {
         engine.set_published(PROXY_NAME, &[80, 443]);
         let dir = TempDir::new("reload-current");
         let m = dir.manager(&engine);
-        m.reload(&[], free_ports()).await.unwrap();
+        m.reload(&[], free_ports(), None).await.unwrap();
         m.sync_vhosts(&[], free_ports()).await.unwrap();
         assert_eq!(
             engine.calls(),
@@ -2271,7 +2296,7 @@ mod tests {
         let dir = TempDir::new("reload-foreign");
         let m = dir.manager(&engine);
         for err in [
-            m.reload(&[], free_ports()).await.unwrap_err(),
+            m.reload(&[], free_ports(), None).await.unwrap_err(),
             m.sync_vhosts(&[], free_ports()).await.unwrap_err(),
         ] {
             assert!(matches!(err, EngineError::NotManaged(_)), "{err:?}");
@@ -2496,6 +2521,28 @@ mod tests {
         assert!(dir
             .vhost("blog1")
             .contains("fastcgi_pass taurigon-php86-blog1:9000;"));
+    }
+
+    #[tokio::test]
+    async fn reload_starts_only_the_new_project_and_keeps_stopped_ones_stopped() {
+        let e = FakeEngine::with(PROXY_NAME, ContainerState::Running);
+        e.set(SHOP, ContainerState::Stopped);
+        let projects = [
+            shop(),
+            project("blog1", "php", Some("8.6")),
+            project("fresh", "php", Some("8.6")),
+        ];
+        let dir = TempDir::new("reload-only-new");
+        let m = dir.manager(&e);
+
+        m.reload(&projects, free_ports(), Some("fresh"))
+            .await
+            .unwrap();
+
+        assert_eq!(e.state("taurigon-php86-fresh"), ContainerState::Running);
+        assert_eq!(e.state(SHOP), ContainerState::Stopped);
+        assert_eq!(e.state("taurigon-php86-blog1"), ContainerState::NotFound);
+        assert!(dir.vhost("shop").contains("return 503"));
     }
 
     #[tokio::test]

@@ -9,6 +9,11 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+### Behoben
+
+- Ein Projekt anzulegen oder seine PHP-Version zu ändern, startet nicht mehr
+  alle gestoppten Projekte
+
 ### Hinzugefügt
 
 - Live-Anzeige beim Image-Download und -Bauen: aktueller Vorgang, letzte
