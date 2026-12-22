@@ -9,6 +9,10 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+---
+
+## [0.6.0] – 2026-12-22
+
 ### Geändert
 
 - **HTTPS ohne mkcert:** Taurigon erzeugt eine eigene lokale CA (auf
