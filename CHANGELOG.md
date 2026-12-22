@@ -9,6 +9,10 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+---
+
+## [0.8.0] – 2026-12-22
+
 ### Hinzugefügt
 
 - Projekte-Seite: Dialog „PHP-Umgebung“ je Projekt mit Tools (Node.js + npm,
