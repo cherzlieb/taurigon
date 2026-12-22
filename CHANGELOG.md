@@ -9,6 +9,10 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+---
+
+## [0.10.0] – 2026-12-22
+
 ### Behoben
 
 - Ein Projekt anzulegen oder seine PHP-Version zu ändern, startet nicht mehr
