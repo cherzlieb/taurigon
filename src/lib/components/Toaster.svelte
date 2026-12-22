@@ -26,7 +26,7 @@
       {:else}
         <Info size={18} class="mt-0.5 shrink-0 text-gray-500" />
       {/if}
-      <p class="min-w-0 flex-1 break-words whitespace-pre-line">{t.message}</p>
+      <p class="max-h-48 min-w-0 flex-1 overflow-y-auto break-words whitespace-pre-line">{t.message}</p>
       <button
         class="shrink-0 rounded-sm p-0.5 text-gray-400 transition
                hover:bg-gray-100 dark:hover:bg-gray-800"

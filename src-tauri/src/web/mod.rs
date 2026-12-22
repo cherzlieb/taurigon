@@ -2,16 +2,17 @@
 //!
 //! Der [`WebManager`] verwaltet die Web-Infrastruktur:
 //! - Nginx-Reverse-Proxy (Standard-Ports 8080/HTTP und 8443/HTTPS, änderbar)
-//! - PHP-FPM-Container pro Version (geteilt)
+//! - ein PHP-FPM-Container je PHP-Projekt (siehe [`php_env`])
 //! - vHost-Konfigurationen pro Projekt
 //!
 //! ## Ablauf beim Start
-//! 1. vHost-Configs für alle Projekte schreiben
-//! 2. Benötigte PHP-FPM-Container sicherstellen
+//! 1. PHP-Container je Projekt sicherstellen (bei Bedarf Image bauen)
+//! 2. vHost-Configs schreiben (fehlgeschlagene Projekte: 503)
 //! 3. Proxy sicherstellen (lädt Configs beim Start)
 //! 4. Falls Proxy bereits lief: `nginx -s reload`
 
 pub mod catalog;
+pub mod php_env;
 pub mod vhost;
 
 use std::collections::HashSet;
@@ -28,16 +29,17 @@ use crate::projects::model::Project;
 use crate::projects::{normalize_php_version, validate_name, validate_project_type};
 use crate::services::state_to_str;
 use catalog::{
-    is_supported_php_version, php_container_name, php_image, ProxyPorts, WebComponent,
+    is_supported_php_version, legacy_php_container_name, php_image, ProxyPorts, WebComponent,
     PHP_CONTAINERFILE, PHP_VERSIONS, PROXY_CERTS_DIR, PROXY_IMAGE, PROXY_NAME,
 };
+use php_env::{php_container_name, project_containerfile, project_image, PROJECT_IMAGE_PREFIX};
 
 /// Status einer Web-Komponente (Proxy / PHP-FPM) – fürs Frontend.
 #[derive(Debug, Serialize)]
 pub struct WebComponentInfo {
-    /// Kennung (z. B. "proxy", "php83").
+    /// Kennung (z. B. "proxy", "php-shop").
     pub id: String,
-    /// Anzeigename (z. B. "Nginx-Proxy", "PHP-FPM 8.3").
+    /// Anzeigename (z. B. "Nginx-Proxy", "PHP · shop").
     pub name: String,
     /// "running" | "stopped" | "not_found" (wie bei den Diensten).
     pub state: String,
@@ -48,8 +50,10 @@ pub struct WebComponentInfo {
     /// Container-Image der Komponente.
     pub image: String,
     /// Anzahl Projekte, die die Komponente nutzen: beim Proxy alle Projekte,
-    /// bei PHP-FPM die PHP-Projekte dieser Version.
+    /// bei PHP 1.
     pub project_count: usize,
+    /// PHP-Version – nur bei PHP-Containern gesetzt.
+    pub php_version: Option<String>,
 }
 
 /// Default-Server, der unbekannte Domains sauber ablehnt (statt auf den
@@ -107,51 +111,41 @@ impl<'a> WebManager<'a> {
     /// * `proxy_ports` - Effektive Host-Ports des Proxys (HTTP + HTTPS).
     pub async fn start(&self, projects: &[Project], proxy_ports: ProxyPorts) -> EngineResult<()> {
         self.engine.ensure_network().await?;
-
-        // 1. Config-Verzeichnis anlegen + vHosts schreiben.
         self.ensure_dirs();
-        self.write_all_vhosts(projects, None)?;
 
-        // 2. Benötigte PHP-Versionen ermitteln und starten.
-        let needed = needed_php_versions(projects);
-        for version in &needed {
-            self.ensure_php(version).await?;
-        }
+        // 1. PHP-Container je Projekt; Fehler treffen nur das Projekt.
+        let failed = self.ensure_all_php(projects).await;
+        // 2. vHosts passend zu dem, was wirklich läuft.
+        self.write_all_vhosts(projects, Some(&self.running_php(projects).await?))?;
 
         // 3. Lief der Proxy schon? (entscheidet über reload).
-        let was_running = matches!(
-            self.engine.container_status(PROXY_NAME).await?.state,
-            ContainerState::Running
-        );
+        let was_running = self.is_running().await?;
 
         // 4. Proxy sicherstellen.
         self.ensure_proxy(proxy_ports).await?;
 
-        // 5. Bei bereits laufendem Proxy: Configs neu laden.
-        if was_running {
-            // Best effort – schlägt reload fehl, ist es nicht kritisch.
-            let _ = self
+        // 5. Bei bereits laufendem Proxy: Configs neu laden (best effort).
+        let loaded = !was_running
+            || self
                 .engine
                 .exec(PROXY_NAME, &["nginx", "-s", "reload"])
-                .await;
-        }
+                .await
+                .is_ok();
 
-        Ok(())
+        // 6. Erst wenn Nginx auf die neuen Container zeigt: alte entfernen.
+        if loaded && failed.is_empty() {
+            self.remove_legacy_php().await;
+        }
+        php_result(failed)
     }
 
     /// Stoppt die Web-Umgebung (Proxy + alle PHP-FPM-Container).
-    pub async fn stop(&self) -> EngineResult<()> {
-        // Proxy stoppen.
-        if matches!(
-            self.engine.container_status(PROXY_NAME).await?.state,
-            ContainerState::Running
-        ) {
-            self.engine.stop_container(PROXY_NAME).await?;
-        }
-
-        // Alle PHP-FPM-Container stoppen.
-        for version in PHP_VERSIONS {
-            let name = php_container_name(version);
+    pub async fn stop(&self, projects: &[Project]) -> EngineResult<()> {
+        let names = std::iter::once(PROXY_NAME.to_string())
+            // Alle Versionen, falls ein Versionswechsel noch nicht gebaut ist.
+            .chain(php_projects(projects).flat_map(|p| all_php_container_names(&p.name)))
+            .chain(PHP_VERSIONS.into_iter().map(legacy_php_container_name));
+        for name in names {
             if matches!(
                 self.engine.container_status(&name).await?.state,
                 ContainerState::Running
@@ -159,7 +153,6 @@ impl<'a> WebManager<'a> {
                 self.engine.stop_container(&name).await?;
             }
         }
-
         Ok(())
     }
 
@@ -182,26 +175,31 @@ impl<'a> WebManager<'a> {
         proxy_ports: ProxyPorts,
         projects: &[Project],
     ) -> EngineResult<Vec<WebComponentInfo>> {
+        let mut php: Vec<&Project> = php_projects(projects).collect();
+        php.sort_by(|a, b| a.name.cmp(&b.name));
+        let components = std::iter::once((WebComponent::Proxy, None)).chain(
+            php.into_iter()
+                .map(|p| (WebComponent::Php(p.name.clone()), Some(p))),
+        );
+
         let mut result = Vec::new();
-        for component in WebComponent::all() {
+        for (component, project) in components {
             let status = self
                 .engine
-                .container_status(&component.container_name())
+                .container_status(&container_of(&component, projects)?)
                 .await?;
-            let (image, project_count) = match component {
-                WebComponent::Proxy => (PROXY_IMAGE.to_string(), projects.len()),
-                WebComponent::Php(v) => (
-                    php_image(v),
-                    projects
-                        .iter()
-                        .filter(|p| p.project_type == "php" && p.php_version.as_deref() == Some(v))
-                        .count(),
-                ),
+            let (image, project_count, php_version) = match project {
+                None => (PROXY_IMAGE.to_string(), projects.len(), None),
+                Some(p) => {
+                    let version = p.php_version.clone().unwrap_or_default();
+                    (wanted_image(p, &version).1, 1, Some(version))
+                }
             };
             result.push(WebComponentInfo {
                 id: component.id(),
                 name: component.display_name(),
                 state: state_to_str(status.state).to_string(),
+                php_version,
                 host_port: (component == WebComponent::Proxy).then_some(proxy_ports.http),
                 https_port: (component == WebComponent::Proxy).then_some(proxy_ports.https),
                 image,
@@ -239,7 +237,7 @@ impl<'a> WebManager<'a> {
                 // Nur den Proxy starten. PHP-Projekte, deren PHP-FPM nicht
                 // läuft, bekommen eine 503-Seite (Nginx startet sonst nicht,
                 // weil er den PHP-Container beim Start auflösen muss).
-                self.write_all_vhosts(projects, Some(&self.running_php_versions().await?))?;
+                self.write_all_vhosts(projects, Some(&self.running_php(projects).await?))?;
                 let was_running = self.is_running().await?;
                 self.ensure_proxy(proxy_ports).await?;
                 if was_running {
@@ -247,8 +245,8 @@ impl<'a> WebManager<'a> {
                 }
                 Ok(())
             }
-            WebComponent::Php(version) => {
-                self.ensure_php(version).await?;
+            WebComponent::Php(name) => {
+                self.ensure_php(find_php(projects, &name)?).await?;
                 self.sync_vhosts(projects, proxy_ports).await
             }
         }
@@ -274,7 +272,7 @@ impl<'a> WebManager<'a> {
         proxy_ports: ProxyPorts,
     ) -> EngineResult<()> {
         self.ensure_dirs();
-        let running = self.running_php_versions().await?;
+        let running = self.running_php(projects).await?;
         self.write_all_vhosts(projects, Some(&running))?;
         if self.is_running().await? && !self.recreate_proxy_if_outdated(proxy_ports).await? {
             self.reload_proxy_if_running().await;
@@ -297,20 +295,117 @@ impl<'a> WebManager<'a> {
         Ok(true)
     }
 
-    /// Versionen, deren PHP-FPM-Container gerade läuft.
-    async fn running_php_versions(&self) -> EngineResult<HashSet<String>> {
+    /// Namen der Projekte, deren PHP-FPM-Container gerade läuft.
+    async fn running_php(&self, projects: &[Project]) -> EngineResult<HashSet<String>> {
         let mut running = HashSet::new();
-        for version in PHP_VERSIONS {
+        for project in php_projects(projects) {
             let state = self
                 .engine
-                .container_status(&php_container_name(version))
+                .container_status(&container_of_project(project)?)
                 .await?
                 .state;
             if state == ContainerState::Running {
-                running.insert(version.to_string());
+                running.insert(project.name.clone());
             }
         }
         Ok(running)
+    }
+
+    /// Stellt die Container aller PHP-Projekte sicher und sammelt die
+    /// Fehlermeldungen (`name: Fehler`).
+    async fn ensure_all_php(&self, projects: &[Project]) -> Vec<String> {
+        let mut failed = Vec::new();
+        for project in php_projects(projects) {
+            if let Err(e) = self.ensure_php(project).await {
+                log::error!("PHP-Umgebung von '{}' fehlgeschlagen: {e}", project.name);
+                failed.push(format!("{}: {e}", project.name));
+            }
+        }
+        failed
+    }
+
+    /// Entfernt die früher geteilten Container je PHP-Version (best effort,
+    /// nur eigene).
+    async fn remove_legacy_php(&self) {
+        for version in PHP_VERSIONS {
+            let name = legacy_php_container_name(version);
+            if let Err(e) = self.remove_container_if_managed(&name).await {
+                log::warn!("Alter Container '{name}' nicht entfernt: {e}");
+            }
+        }
+    }
+
+    /// Stoppt und entfernt einen eigenen Container; fehlt er, passiert
+    /// nichts.
+    ///
+    /// # Returns
+    /// `true`, wenn der Container vorher lief.
+    async fn remove_container_if_managed(&self, name: &str) -> EngineResult<bool> {
+        let state = self.engine.container_status(name).await?.state;
+        if state == ContainerState::NotFound {
+            return Ok(false);
+        }
+        ensure_managed(self.engine, name).await?;
+        if state == ContainerState::Running {
+            self.engine.stop_container(name).await?;
+        }
+        self.engine.remove_container(name, true).await?;
+        Ok(state == ContainerState::Running)
+    }
+
+    /// Entfernt Container und Projekt-Image eines gelöschten Projekts.
+    ///
+    /// # Errors
+    /// Fremder Container gleichen Namens oder Engine-Fehler.
+    pub async fn remove_php(&self, name: &str) -> EngineResult<()> {
+        validate_name(name).map_err(EngineError::InvalidInput)?;
+        for container in all_php_container_names(name) {
+            self.remove_php_container(&container).await?;
+        }
+        Ok(())
+    }
+
+    /// Entfernt einen eigenen PHP-Container samt Projekt-Image; fehlt er,
+    /// passiert nichts.
+    async fn remove_php_container(&self, container: &str) -> EngineResult<()> {
+        if self.engine.container_status(container).await?.state == ContainerState::NotFound {
+            return Ok(());
+        }
+        let image = self.engine.container_image(container).await?;
+        self.remove_container_if_managed(container).await?;
+        self.remove_project_image(image).await;
+        Ok(())
+    }
+
+    /// Entfernt ein nicht mehr gebrauchtes Projekt-Image (best effort).
+    async fn remove_project_image(&self, image: Option<String>) {
+        if let Some(image) = image.filter(|i| i.starts_with(PROJECT_IMAGE_PREFIX)) {
+            if let Err(e) = self.engine.remove_image(&image).await {
+                log::warn!("Image '{image}' nicht entfernt: {e}");
+            }
+        }
+    }
+
+    /// Übernimmt eine geänderte PHP-Umgebung: baut das Image (damit Fehler
+    /// sofort sichtbar sind) und ersetzt den Container, falls der
+    /// Webserver läuft. Scheitert der Bau, bleibt der alte Container.
+    ///
+    /// # Errors
+    /// Projekt unbekannt, Bau- oder Engine-Fehler.
+    pub async fn apply_php_env(
+        &self,
+        name: &str,
+        projects: &[Project],
+        proxy_ports: ProxyPorts,
+    ) -> EngineResult<()> {
+        let project = find_php(projects, name)?;
+        self.build_php_image(project).await?;
+        if self.is_running().await? {
+            self.engine.ensure_network().await?;
+            self.ensure_php(project).await?;
+            self.sync_vhosts(projects, proxy_ports).await?;
+        }
+        Ok(())
     }
 
     /// Stoppt eine einzelne Web-Komponente. Eine nicht laufende Komponente
@@ -328,7 +423,7 @@ impl<'a> WebManager<'a> {
         projects: &[Project],
         proxy_ports: ProxyPorts,
     ) -> EngineResult<()> {
-        let name = component.container_name();
+        let name = container_of(&component, projects)?;
         let state = self.engine.container_status(&name).await?.state;
         if state == ContainerState::NotFound {
             return Ok(());
@@ -351,28 +446,28 @@ impl<'a> WebManager<'a> {
         projects: &[Project],
         proxy_ports: ProxyPorts,
     ) -> EngineResult<()> {
-        let name = component.container_name();
+        let name = container_of(&component, projects)?;
         let state = self.engine.container_status(&name).await?.state;
         if state != ContainerState::Running {
             return self.start_component(component, projects, proxy_ports).await;
         }
 
         ensure_managed(self.engine, &name).await?;
-        if let WebComponent::Php(version) = component {
-            if self.php_is_outdated(version).await? {
+        if let WebComponent::Php(project) = &component {
+            if self.php_is_outdated(find_php(projects, project)?).await? {
                 // Neu erzeugen statt neu starten (lädt auch Nginx neu).
                 return self.start_component(component, projects, proxy_ports).await;
             }
         }
         if component == WebComponent::Proxy && self.proxy_is_outdated().await? {
             // Alter Proxy ohne HTTPS-Mapping: neu erzeugen statt neu starten.
-            self.remove_component(WebComponent::Proxy).await?;
+            self.remove_container_if_managed(PROXY_NAME).await?;
             return self.start_component(component, projects, proxy_ports).await;
         }
         if component == WebComponent::Proxy {
             // Frische vHosts, falls sich seit dem letzten Start etwas geändert hat.
             self.ensure_dirs();
-            self.write_all_vhosts(projects, Some(&self.running_php_versions().await?))?;
+            self.write_all_vhosts(projects, Some(&self.running_php(projects).await?))?;
         }
         self.engine.restart_container(&name).await?;
         if component != WebComponent::Proxy {
@@ -404,21 +499,13 @@ impl<'a> WebManager<'a> {
     ///
     /// # Returns
     /// `true`, wenn der Container vorher lief.
-    pub async fn remove_component(&self, component: WebComponent) -> EngineResult<bool> {
-        let name = component.container_name();
-        let state = self.engine.container_status(&name).await?.state;
-
-        if state != ContainerState::NotFound {
-            ensure_managed(self.engine, &name).await?;
-        }
-        if state == ContainerState::Running {
-            self.engine.stop_container(&name).await?;
-        }
-        if state != ContainerState::NotFound {
-            self.engine.remove_container(&name, true).await?;
-        }
-
-        Ok(state == ContainerState::Running)
+    pub async fn remove_component(
+        &self,
+        component: WebComponent,
+        projects: &[Project],
+    ) -> EngineResult<bool> {
+        self.remove_container_if_managed(&container_of(&component, projects)?)
+            .await
     }
 
     /// Ändert einen Host-Port des Proxys (HTTP oder HTTPS): Proxy-Container
@@ -467,7 +554,7 @@ impl<'a> WebManager<'a> {
         }
         let was_running = state == ContainerState::Running;
 
-        let changed = match self.remove_component(WebComponent::Proxy).await {
+        let changed = match self.remove_container_if_managed(PROXY_NAME).await {
             Ok(_) => save(new),
             Err(e) => Err(e.to_string()),
         };
@@ -476,7 +563,7 @@ impl<'a> WebManager<'a> {
             let outcome = if !was_running {
                 format!("Der Port bleibt {old_port}.")
             } else {
-                match self.start(projects, old).await {
+                match ignore_php_failures(self.start(projects, old).await) {
                     Ok(()) => format!("Der Port bleibt {old_port}; der Webserver läuft wieder."),
                     Err(e2) => format!(
                         "Der Port bleibt {old_port}; der Webserver konnte nicht wieder \
@@ -490,7 +577,7 @@ impl<'a> WebManager<'a> {
         }
 
         if was_running {
-            self.start(projects, new).await.map_err(|e| {
+            ignore_php_failures(self.start(projects, new).await).map_err(|e| {
                 format!(
                     "Port {new_port} wurde gespeichert, aber der Webserver konnte nicht neu \
                      gestartet werden und ist jetzt gestoppt: {e}"
@@ -535,25 +622,25 @@ impl<'a> WebManager<'a> {
     /// * `proxy_ports` - Effektive Host-Ports (für ein Neuerzeugen).
     pub async fn reload(&self, projects: &[Project], proxy_ports: ProxyPorts) -> EngineResult<()> {
         self.ensure_dirs();
-        self.write_all_vhosts(projects, None)?;
 
-        // Nur reloaden, wenn der Proxy läuft.
+        // Ohne laufenden Proxy nur die Configs schreiben.
         if !self.is_running().await? {
-            return Ok(());
+            return self.write_all_vhosts(projects, None);
         }
 
-        // Neue PHP-Versionen könnten dazugekommen sein.
-        for version in needed_php_versions(projects) {
-            self.ensure_php(&version).await?;
-        }
+        // Neue Projekte, Versionen oder Tools brauchen neue Container.
+        let failed = self.ensure_all_php(projects).await;
+        self.write_all_vhosts(projects, Some(&self.running_php(projects).await?))?;
 
-        if self.recreate_proxy_if_outdated(proxy_ports).await? {
-            return Ok(());
+        if !self.recreate_proxy_if_outdated(proxy_ports).await? {
+            self.engine
+                .exec(PROXY_NAME, &["nginx", "-s", "reload"])
+                .await?;
         }
-        self.engine
-            .exec(PROXY_NAME, &["nginx", "-s", "reload"])
-            .await
-            .map(|_| ())
+        if failed.is_empty() {
+            self.remove_legacy_php().await;
+        }
+        php_result(failed)
     }
 
     /// Entfernt die vHost-Config eines Projekts und lädt neu.
@@ -647,7 +734,7 @@ impl<'a> WebManager<'a> {
             ensure_managed(self.engine, PROXY_NAME).await?;
             if self.proxy_is_outdated().await? {
                 log::info!("Proxy ohne HTTPS-Mapping wird neu erzeugt");
-                self.remove_component(WebComponent::Proxy).await?;
+                self.remove_container_if_managed(PROXY_NAME).await?;
             }
         }
 
@@ -667,55 +754,92 @@ impl<'a> WebManager<'a> {
     }
 
     /// Wurde der **existierende** PHP-Container aus einem anderen Image
-    /// erzeugt (z. B. dem offiziellen ohne Erweiterungen)?
-    async fn php_is_outdated(&self, version: &str) -> EngineResult<bool> {
+    /// erzeugt (andere Version, andere Tools)?
+    async fn php_is_outdated(&self, project: &Project) -> EngineResult<bool> {
+        let version = php_version_of(project)?;
+        let wanted = wanted_image(project, version).1;
         Ok(self
             .engine
-            .container_image(&php_container_name(version))
+            .container_image(&container_of_project(project)?)
             .await?
-            .is_some_and(|image| image != php_image(version)))
+            .is_some_and(|image| image != wanted))
     }
 
-    /// Stellt einen PHP-FPM-Container für eine Version sicher. Fehlt das
-    /// Image, wird es gebaut (dauert beim ersten Mal einige Minuten). Ein
-    /// Container mit altem Image wird erst **nach** erfolgreichem Bau
-    /// ersetzt.
-    async fn ensure_php(&self, version: &str) -> EngineResult<()> {
-        let www = self.projects_root.to_string_lossy().to_string();
+    /// Baut die Images eines Projekts, soweit sie fehlen: zuerst das
+    /// Basis-Image der Version, darauf ggf. das Projekt-Image.
+    async fn build_php_image(&self, project: &Project) -> EngineResult<()> {
+        let version = php_version_of(project)?;
+        let (containerfile, image) = wanted_image(project, version);
+        if self.engine.image_exists(&image).await? {
+            return Ok(());
+        }
+        let base = php_image(version);
+        if !self.engine.image_exists(&base).await? {
+            log::info!("Baue Image {base} …");
+            self.engine
+                .build_image(&base, PHP_CONTAINERFILE, &[("PHP_VERSION", version)])
+                .await?;
+        }
+        if let Some(containerfile) = containerfile {
+            log::info!("Baue Image {image} …");
+            self.engine.build_image(&image, &containerfile, &[]).await?;
+        }
+        Ok(())
+    }
 
-        let spec = ContainerSpec::new(php_container_name(version), php_image(version))
-            // PHP-FPM braucht die Projektdateien (geteilt mit Proxy).
-            .with_shared_volume(www, "/var/www")
-            // Dev-Modus: OPcache soll Dateiänderungen sofort erkennen,
-            // damit kein veralteter Code ausgeliefert wird.
-            .with_env("PHP_OPCACHE_VALIDATE_TIMESTAMPS", "1")
-            .with_env("PHP_OPCACHE_REVALIDATE_FREQ", "0")
-            .with_restart(RestartPolicy::UnlessStopped);
+    /// Stellt den PHP-FPM-Container eines Projekts sicher. Fehlt das Image,
+    /// wird es gebaut (dauert beim ersten Mal einige Minuten). Ein Container
+    /// mit altem Image wird erst **nach** erfolgreichem Bau ersetzt.
+    ///
+    /// Gemountet wird nur das Verzeichnis dieses Projekts.
+    async fn ensure_php(&self, project: &Project) -> EngineResult<()> {
+        validate_name(&project.name).map_err(EngineError::InvalidInput)?;
+        let version = php_version_of(project)?;
+        let name = &project.name;
+        let dir = self.projects_root.join(name).to_string_lossy().to_string();
+
+        let spec = ContainerSpec::new(
+            php_container_name(version, name),
+            wanted_image(project, version).1,
+        )
+        // Geteilt, weil auch der Proxy die Dateien liest.
+        .with_shared_volume(dir, format!("/var/www/{name}"))
+        // PHP darf in das Projekt schreiben, ohne root zu sein.
+        .with_userns(self.engine.web_userns())
+        // Dev-Modus: OPcache soll Dateiänderungen sofort erkennen,
+        // damit kein veralteter Code ausgeliefert wird.
+        .with_env("PHP_OPCACHE_VALIDATE_TIMESTAMPS", "1")
+        .with_env("PHP_OPCACHE_REVALIDATE_FREQ", "0")
+        .with_restart(RestartPolicy::UnlessStopped);
 
         let exists =
             self.engine.container_status(&spec.name).await?.state != ContainerState::NotFound;
-        let outdated = exists && self.php_is_outdated(version).await?;
+        let outdated = exists && self.php_is_outdated(project).await?;
         if outdated {
             // Fremde Container nie anfassen.
             ensure_managed(self.engine, &spec.name).await?;
         }
-        if (!exists || outdated) && !self.engine.image_exists(&spec.image).await? {
-            log::info!("Baue Image {} …", spec.image);
-            self.engine
-                .build_image(&spec.image, PHP_CONTAINERFILE, &[("PHP_VERSION", version)])
-                .await?;
-        }
         if outdated {
-            log::info!("PHP-FPM {version} wird mit neuem Image neu erzeugt");
-            let name = &spec.name;
-            if self.engine.container_status(name).await?.state == ContainerState::Running {
-                self.engine.stop_container(name).await?;
-            }
-            self.engine.remove_container(name, false).await?;
+            self.build_php_image(project).await?;
+            log::info!("PHP-Container von '{name}' wird neu erzeugt");
+            let old = self.engine.container_image(&spec.name).await?;
+            self.remove_container_if_managed(&spec.name).await?;
+            self.remove_project_image(old).await;
         }
 
-        self.ensure_running(&spec, &format!("PHP-FPM {version}"))
-            .await
+        // Nach einem Versionswechsel den Container der alten Version
+        // entfernen – erst, wenn das neue Image gebaut ist.
+        let others: Vec<String> = all_php_container_names(name)
+            .filter(|other| *other != spec.name)
+            .collect();
+        if !exists {
+            self.build_php_image(project).await?;
+            for other in &others {
+                self.remove_php_container(other).await?;
+            }
+        }
+
+        self.ensure_running(&spec, &format!("PHP ({name})")).await
     }
 
     /// Legt die benötigten Host-Verzeichnisse an.
@@ -737,8 +861,8 @@ impl<'a> WebManager<'a> {
     ///
     /// # Arguments
     /// * `projects`    - Alle Projekte.
-    /// * `running_php` - Laufende PHP-Versionen. PHP-Projekte anderer
-    ///   Versionen bekommen eine 503-Platzhalter-Config (siehe
+    /// * `running_php` - Projekte mit laufendem PHP-Container. Die übrigen
+    ///   PHP-Projekte bekommen eine 503-Platzhalter-Config (siehe
     ///   [`vhost::generate_php_unavailable`]). `None` = alle PHP-Container
     ///   gelten als vorhanden (der Aufrufer startet sie).
     fn write_all_vhosts(
@@ -763,8 +887,8 @@ impl<'a> WebManager<'a> {
             let php_down =
                 running_php
                     .zip(project.php_version.as_deref())
-                    .filter(|(running, version)| {
-                        project.project_type == "php" && !running.contains(*version)
+                    .filter(|(running, _)| {
+                        project.project_type == "php" && !running.contains(&project.name)
                     });
             // Alte Zertifikate (auch von mkcert) neu ausstellen; die
             // Aufrufer laden Nginx danach ohnehin neu.
@@ -797,21 +921,86 @@ impl<'a> WebManager<'a> {
     }
 }
 
-/// Ermittelt die von PHP-Projekten benötigten PHP-Versionen (dedupliziert).
+/// Gültige PHP-Projekte.
+fn php_projects(projects: &[Project]) -> impl Iterator<Item = &Project> {
+    projects
+        .iter()
+        .filter(|p| p.project_type == "php" && is_valid_project(p))
+}
+
+/// Container-Name eines PHP-Projekts.
+fn container_of_project(project: &Project) -> EngineResult<String> {
+    Ok(php_container_name(php_version_of(project)?, &project.name))
+}
+
+/// Container-Name einer Web-Komponente (PHP: nach Version des Projekts).
 ///
-/// Nur unterstützte Versionen, da sie in Image- und Container-Namen landen.
-fn needed_php_versions(projects: &[Project]) -> Vec<String> {
-    let mut set = HashSet::new();
-    for p in projects {
-        if p.project_type == "php" {
-            if let Some(v) = &p.php_version {
-                if is_supported_php_version(v) {
-                    set.insert(v.clone());
-                }
-            }
-        }
+/// # Errors
+/// Das PHP-Projekt gibt es nicht.
+pub fn container_of(component: &WebComponent, projects: &[Project]) -> EngineResult<String> {
+    match component {
+        WebComponent::Proxy => Ok(PROXY_NAME.to_string()),
+        WebComponent::Php(name) => container_of_project(find_php(projects, name)?),
     }
-    set.into_iter().collect()
+}
+
+/// Die Namen, die der Container eines Projekts je nach PHP-Version tragen kann.
+fn all_php_container_names(name: &str) -> impl Iterator<Item = String> + '_ {
+    PHP_VERSIONS
+        .into_iter()
+        .map(move |version| php_container_name(version, name))
+}
+
+/// Sucht ein PHP-Projekt per Name.
+fn find_php<'p>(projects: &'p [Project], name: &str) -> EngineResult<&'p Project> {
+    php_projects(projects)
+        .find(|p| p.name == name)
+        .ok_or_else(|| {
+            EngineError::ContainerMissing(format!("Das PHP-Projekt „{name}“ gibt es nicht."))
+        })
+}
+
+/// Unterstützte PHP-Version eines Projekts.
+fn php_version_of(project: &Project) -> EngineResult<&str> {
+    project
+        .php_version
+        .as_deref()
+        .filter(|v| is_supported_php_version(v))
+        .ok_or_else(|| EngineError::InvalidInput("Keine unterstützte PHP-Version".into()))
+}
+
+/// Containerfile (falls nötig) und Image, aus dem der Container des Projekts
+/// laufen soll.
+fn wanted_image(project: &Project, version: &str) -> (Option<String>, String) {
+    match project_containerfile(version, &project.tools, &project.containerfile_extra) {
+        Some(file) => {
+            let image = project_image(&project.name, &file);
+            (Some(file), image)
+        }
+        None => (None, php_image(version)),
+    }
+}
+
+/// Fasst fehlgeschlagene PHP-Umgebungen zu einem Fehler zusammen.
+fn php_result(failed: Vec<String>) -> EngineResult<()> {
+    if failed.is_empty() {
+        return Ok(());
+    }
+    Err(EngineError::PhpEnvFailed(format!(
+        "Der Webserver läuft, aber diese PHP-Umgebungen sind fehlgeschlagen:\n{}",
+        failed.join("\n")
+    )))
+}
+
+/// Für Abläufe, bei denen nur der Proxy zählt (Portwechsel).
+fn ignore_php_failures(result: EngineResult<()>) -> EngineResult<()> {
+    match result {
+        Err(EngineError::PhpEnvFailed(message)) => {
+            log::warn!("{message}");
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 /// Prüft die Projektdaten aus der DB erneut, bevor sie in Dateinamen und
@@ -850,6 +1039,8 @@ mod tests {
             php_version: php_version.map(String::from),
             path: format!("/tmp/{name}"),
             created_at: String::new(),
+            tools: Vec::new(),
+            containerfile_extra: String::new(),
             https: false,
         }
     }
@@ -888,18 +1079,15 @@ mod tests {
     }
 
     #[test]
-    fn needed_php_versions_filters_and_dedups() {
+    fn php_projects_skip_static_and_invalid_ones() {
         let projects = [
             project("a", "php", Some("8.3")),
-            project("b", "php", Some("8.3")),
-            project("c", "php", Some("8.2")),
             project("d", "php", Some("../evil")),
             project("e", "php", None),
             project("f", "static", Some("8.4")),
         ];
-        let mut versions = needed_php_versions(&projects);
-        versions.sort();
-        assert_eq!(versions, ["8.2", "8.3"]);
+        let names: Vec<_> = php_projects(&projects).map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["a"]);
     }
 
     // ---- WebManager mit Fake-Engine (Ports, Entfernen) -----------------------
@@ -929,6 +1117,12 @@ mod tests {
         image_missing: bool,
         /// Simuliert einen Fehler beim Bauen.
         fail_build: bool,
+        /// Wie `fail_build`, aber nur für Images, die diesen Text enthalten.
+        fail_build_of: Option<String>,
+        /// Erfolgreich gebaute Images.
+        built: Mutex<Vec<String>>,
+        /// Spezifikationen aller erzeugten Container.
+        specs: Mutex<Vec<ContainerSpec>>,
     }
 
     impl FakeEngine {
@@ -976,6 +1170,11 @@ mod tests {
         }
         async fn run_container(&self, spec: &ContainerSpec) -> EngineResult<String> {
             self.log(format!("run {}", spec.name));
+            self.specs.lock().unwrap().push(spec.clone());
+            self.images
+                .lock()
+                .unwrap()
+                .insert(spec.name.clone(), spec.image.clone());
             self.set_published(
                 &spec.name,
                 &spec.ports.iter().map(|p| p.container).collect::<Vec<_>>(),
@@ -1021,9 +1220,16 @@ mod tests {
             assert_ne!(self.state(name), ContainerState::NotFound, "{name}");
             Ok(!self.unmanaged.iter().any(|n| n == name))
         }
-        async fn image_exists(&self, _image: &str) -> EngineResult<bool> {
+        fn web_userns(&self) -> Option<String> {
+            Some("keep-id:uid=82,gid=82".into())
+        }
+        async fn remove_image(&self, image: &str) -> EngineResult<()> {
+            self.log(format!("rmi {image}"));
+            Ok(())
+        }
+        async fn image_exists(&self, image: &str) -> EngineResult<bool> {
             // Nach einem Bau ist das Image da.
-            Ok(!self.image_missing || self.calls().iter().any(|c| c.starts_with("build ")))
+            Ok(!self.image_missing || self.built.lock().unwrap().iter().any(|i| i == image))
         }
         async fn container_image(&self, name: &str) -> EngineResult<Option<String>> {
             Ok(self.images.lock().unwrap().get(name).cloned())
@@ -1035,9 +1241,14 @@ mod tests {
             _build_args: &[(&str, &str)],
         ) -> EngineResult<()> {
             self.log(format!("build {image}"));
-            if self.fail_build {
+            let fails = self
+                .fail_build_of
+                .as_deref()
+                .is_some_and(|f| image.contains(f));
+            if self.fail_build || fails {
                 return Err(EngineError::Io("boom".into()));
             }
+            self.built.lock().unwrap().push(image.into());
             Ok(())
         }
         async fn pull_image(&self, image: &str) -> EngineResult<()> {
@@ -1051,6 +1262,11 @@ mod tests {
         async fn logs(&self, name: &str, tail: u32) -> EngineResult<String> {
             Ok(format!("logs {name} {tail}"))
         }
+    }
+
+    /// Projektliste mit „shop“ auf PHP 8.3.
+    fn shop_83() -> [Project; 1] {
+        [project("shop", "php", Some("8.3"))]
     }
 
     /// WebManager mit Test-Verzeichnissen (die Tests schreiben keine Dateien).
@@ -1237,7 +1453,7 @@ mod tests {
     #[tokio::test]
     async fn vhosts_get_https_only_with_cert_and_key() {
         let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
-        engine.set(&php_container_name("8.2"), ContainerState::Running);
+        engine.set(&php_container_name("8.2", "shop"), ContainerState::Running);
         let dir = TempDir::new("ssl-vhosts");
         let certs = dir.0.join("certs");
         std::fs::create_dir_all(&certs).unwrap();
@@ -1337,7 +1553,7 @@ mod tests {
     async fn remove_component_stops_running_container_first() {
         let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
         let was_running = manager(&engine)
-            .remove_component(WebComponent::Proxy)
+            .remove_component(WebComponent::Proxy, &shop_83())
             .await
             .unwrap();
         assert!(was_running);
@@ -1350,23 +1566,32 @@ mod tests {
 
     #[tokio::test]
     async fn remove_component_stopped_and_missing() {
-        let php = php_container_name("8.3");
+        let php = php_container_name("8.3", "shop");
         let engine = FakeEngine::with(&php, ContainerState::Stopped);
         let m = manager(&engine);
 
-        assert!(!m.remove_component(WebComponent::Php("8.3")).await.unwrap());
+        assert!(!m
+            .remove_component(WebComponent::Php("shop".into()), &shop_83())
+            .await
+            .unwrap());
         assert_eq!(engine.calls(), [format!("remove {php}")]);
 
         // Nicht (mehr) vorhanden → kein Fehler, kein Engine-Aufruf.
-        assert!(!m.remove_component(WebComponent::Php("8.3")).await.unwrap());
-        assert!(!m.remove_component(WebComponent::Proxy).await.unwrap());
+        assert!(!m
+            .remove_component(WebComponent::Php("shop".into()), &shop_83())
+            .await
+            .unwrap());
+        assert!(!m
+            .remove_component(WebComponent::Proxy, &shop_83())
+            .await
+            .unwrap());
         assert_eq!(engine.calls().len(), 1);
     }
 
     #[tokio::test]
     async fn components_report_state_and_proxy_port_only() {
         let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
-        engine.set(&php_container_name("8.2"), ContainerState::Stopped);
+        engine.set(&php_container_name("8.3", "a"), ContainerState::Stopped);
         let projects = [
             project("a", "php", Some("8.3")),
             project("b", "php", Some("8.3")),
@@ -1378,17 +1603,17 @@ mod tests {
         };
         let list = manager(&engine).components(ports, &projects).await.unwrap();
 
-        // Proxy zählt alle Projekte, PHP-FPM nur PHP-Projekte der Version.
+        // Proxy zählt alle Projekte; je PHP-Projekt eine eigene Zeile.
         let counts: Vec<_> = list.iter().map(|c| c.project_count).collect();
-        assert_eq!(counts, [3, 0, 2, 0, 0, 0]);
+        assert_eq!(counts, [3, 1, 1]);
         assert_eq!(list[0].image, PROXY_IMAGE);
-        assert_eq!(list[2].image, php_image("8.3"));
+        assert_eq!(list[1].image, php_image("8.3"));
+        assert_eq!(list[1].php_version.as_deref(), Some("8.3"));
 
         let ids: Vec<_> = list.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(ids, ["proxy", "php82", "php83", "php84", "php85", "php86"]);
+        assert_eq!(ids, ["proxy", "php-a", "php-b"]);
         let states: Vec<_> = list.iter().map(|c| c.state.as_str()).collect();
-        assert_eq!(states[..2], ["running", "stopped"]);
-        assert!(states[2..].iter().all(|s| *s == "not_found"), "{states:?}");
+        assert_eq!(states, ["running", "stopped", "not_found"]);
         assert_eq!(list[0].host_port, Some(9080));
         assert_eq!(list[0].https_port, Some(9443));
         assert!(list[1..].iter().all(|c| c.host_port.is_none()));
@@ -1399,10 +1624,12 @@ mod tests {
 
     #[tokio::test]
     async fn start_php_component_creates_only_that_container() {
+        let projects = [project("shop", "php", Some("8.3"))];
         let engine = FakeEngine::default();
-        let php = php_container_name("8.3");
-        manager(&engine)
-            .start_component(WebComponent::Php("8.3"), &[], free_ports())
+        let php = php_container_name("8.3", "shop");
+        let dir = TempDir::new("start_php_component_creates_only_that_container");
+        dir.manager(&engine)
+            .start_component(WebComponent::Php("shop".into()), &projects, free_ports())
             .await
             .unwrap();
         assert_eq!(engine.state(&php), ContainerState::Running);
@@ -1412,11 +1639,13 @@ mod tests {
 
     #[tokio::test]
     async fn start_php_component_reloads_running_proxy() {
+        let projects = [project("shop", "php", Some("8.3"))];
         let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
-        let php = php_container_name("8.4");
+        let php = php_container_name("8.3", "shop");
         engine.set(&php, ContainerState::Stopped);
-        manager(&engine)
-            .start_component(WebComponent::Php("8.4"), &[], free_ports())
+        let dir = TempDir::new("start_php_component_reloads_running_proxy");
+        dir.manager(&engine)
+            .start_component(WebComponent::Php("shop".into()), &projects, free_ports())
             .await
             .unwrap();
         assert_eq!(
@@ -1472,7 +1701,7 @@ mod tests {
 
         assert_eq!(engine.state(PROXY_NAME), ContainerState::Running);
         assert_eq!(
-            engine.state(&php_container_name("8.2")),
+            engine.state(&php_container_name("8.2", "shop")),
             ContainerState::NotFound
         );
         assert_eq!(engine.calls(), [format!("run {PROXY_NAME}")]);
@@ -1493,11 +1722,14 @@ mod tests {
         m.sync_vhosts(&projects, free_ports()).await.unwrap();
         assert!(dir.vhost("shop").contains("return 503"));
 
-        m.start_component(WebComponent::Php("8.2"), &projects, free_ports())
+        m.start_component(WebComponent::Php("shop".into()), &projects, free_ports())
             .await
             .unwrap();
         let conf = dir.vhost("shop");
-        assert!(conf.contains("fastcgi_pass taurigon-php82:9000;"), "{conf}");
+        assert!(
+            conf.contains("fastcgi_pass taurigon-php82-shop:9000;"),
+            "{conf}"
+        );
         assert!(
             engine.calls().contains(&format!("exec {PROXY_NAME}")),
             "{:?}",
@@ -1507,7 +1739,7 @@ mod tests {
 
     #[tokio::test]
     async fn stopping_php_switches_the_vhost_back_to_503() {
-        let php = php_container_name("8.2");
+        let php = php_container_name("8.2", "shop");
         let engine = FakeEngine::with(PROXY_NAME, ContainerState::Running);
         engine.set(&php, ContainerState::Running);
         let dir = TempDir::new("php-down");
@@ -1519,7 +1751,7 @@ mod tests {
         m.sync_vhosts(&projects, free_ports()).await.unwrap();
         assert!(dir.vhost("shop").contains("fastcgi_pass"));
 
-        m.stop_component(WebComponent::Php("8.2"), &projects, free_ports())
+        m.stop_component(WebComponent::Php("shop".into()), &projects, free_ports())
             .await
             .unwrap();
         assert!(dir.vhost("shop").contains("return 503"));
@@ -1540,7 +1772,7 @@ mod tests {
         m.stop_component(WebComponent::Proxy, &[], free_ports())
             .await
             .unwrap();
-        m.stop_component(WebComponent::Php("8.3"), &[], free_ports())
+        m.stop_component(WebComponent::Php("shop".into()), &shop_83(), free_ports())
             .await
             .unwrap();
         assert_eq!(engine.calls().len(), 1);
@@ -1560,16 +1792,18 @@ mod tests {
 
     #[tokio::test]
     async fn restart_component_restarts_running_and_starts_stopped() {
-        let php = php_container_name("8.3");
+        let projects = [project("shop", "php", Some("8.3"))];
+        let php = php_container_name("8.3", "shop");
         let engine = FakeEngine::with(&php, ContainerState::Running);
-        let m = manager(&engine);
-        m.restart_component(WebComponent::Php("8.3"), &[], free_ports())
+        let dir = TempDir::new("restart-php");
+        let m = dir.manager(&engine);
+        m.restart_component(WebComponent::Php("shop".into()), &projects, free_ports())
             .await
             .unwrap();
         assert_eq!(engine.calls(), [format!("restart {php}")]);
 
         engine.set(&php, ContainerState::Stopped);
-        m.restart_component(WebComponent::Php("8.3"), &[], free_ports())
+        m.restart_component(WebComponent::Php("shop".into()), &projects, free_ports())
             .await
             .unwrap();
         assert_eq!(engine.calls()[1], format!("start {php}"));
@@ -1609,7 +1843,7 @@ mod tests {
         };
         engine.set(PROXY_NAME, ContainerState::Running);
         let err = manager(&engine)
-            .remove_component(WebComponent::Proxy)
+            .remove_component(WebComponent::Proxy, &shop_83())
             .await
             .unwrap_err();
         assert!(matches!(err, EngineError::NotManaged(_)), "{err:?}");
@@ -2010,30 +2244,43 @@ mod tests {
         assert!(engine.calls().is_empty(), "{:?}", engine.calls());
     }
 
-    /// Laufender PHP-8.6-Container mit dem offiziellen Image.
+    const SHOP: &str = "taurigon-php86-shop";
+
+    /// Laufender Container von „shop“ mit dem offiziellen Image.
     fn outdated_php() -> FakeEngine {
         let e = FakeEngine {
             image_missing: true,
-            ..FakeEngine::with("taurigon-php86", ContainerState::Running)
+            ..FakeEngine::with(SHOP, ContainerState::Running)
         };
-        e.images.lock().unwrap().insert(
-            "taurigon-php86".into(),
-            "docker.io/library/php:8.6-fpm-alpine".into(),
-        );
+        e.images
+            .lock()
+            .unwrap()
+            .insert(SHOP.into(), "docker.io/library/php:8.6-fpm-alpine".into());
         e
+    }
+
+    fn shop() -> Project {
+        project("shop", "php", Some("8.6"))
+    }
+
+    fn with_tools(name: &str, tools: &[&str]) -> Project {
+        Project {
+            tools: tools.iter().map(|t| t.to_string()).collect(),
+            ..project(name, "php", Some("8.6"))
+        }
     }
 
     #[tokio::test]
     async fn outdated_php_is_replaced_only_after_successful_build() {
         let e = outdated_php();
-        manager(&e).ensure_php("8.6").await.unwrap();
+        manager(&e).ensure_php(&shop()).await.unwrap();
         assert_eq!(
             e.calls(),
             [
                 format!("build {}", php_image("8.6")),
-                "stop taurigon-php86".into(),
-                "remove taurigon-php86".into(),
-                "run taurigon-php86".into(),
+                format!("stop {SHOP}"),
+                format!("remove {SHOP}"),
+                format!("run {SHOP}"),
             ]
         );
 
@@ -2041,18 +2288,184 @@ mod tests {
             fail_build: true,
             ..outdated_php()
         };
-        assert!(manager(&e).ensure_php("8.6").await.is_err());
-        assert_eq!(e.state("taurigon-php86"), ContainerState::Running);
+        assert!(manager(&e).ensure_php(&shop()).await.is_err());
+        assert_eq!(e.state(SHOP), ContainerState::Running);
         assert_eq!(e.calls(), [format!("build {}", php_image("8.6"))]);
     }
 
     #[tokio::test]
     async fn foreign_php_container_is_never_replaced() {
         let e = FakeEngine {
-            unmanaged: vec!["taurigon-php86".into()],
+            unmanaged: vec![SHOP.into()],
             ..outdated_php()
         };
-        assert!(manager(&e).ensure_php("8.6").await.is_err());
+        assert!(manager(&e).ensure_php(&shop()).await.is_err());
         assert!(e.calls().is_empty(), "{:?}", e.calls());
+    }
+
+    #[tokio::test]
+    async fn each_php_container_mounts_only_its_own_project() {
+        let e = FakeEngine::default();
+        let m = manager(&e);
+        for name in ["shop1", "blog1"] {
+            m.ensure_php(&project(name, "php", Some("8.6")))
+                .await
+                .unwrap();
+        }
+        let specs = e.specs.lock().unwrap();
+        assert_eq!(specs.len(), 2);
+        for (spec, name) in specs.iter().zip(["shop1", "blog1"]) {
+            assert_eq!(spec.name, format!("taurigon-php86-{name}"));
+            assert_eq!(spec.volumes.len(), 1, "{:?}", spec.volumes);
+            let volume = &spec.volumes[0];
+            assert_eq!(volume.source, format!("/tmp/taurigon-test/www/{name}"));
+            assert_eq!(volume.target, format!("/var/www/{name}"));
+            assert!(volume.shared);
+            assert_eq!(spec.userns.as_deref(), Some("keep-id:uid=82,gid=82"));
+        }
+    }
+
+    #[tokio::test]
+    async fn project_tools_build_a_project_image_on_the_base_image() {
+        let e = FakeEngine {
+            image_missing: true,
+            ..FakeEngine::default()
+        };
+        let blog = with_tools("blog1", &["wpcli"]);
+        let (containerfile, image) = wanted_image(&blog, "8.6");
+        assert!(containerfile.unwrap().contains("wp-cli"));
+        assert!(
+            image.starts_with("localhost/taurigon-project:blog1-"),
+            "{image}"
+        );
+
+        manager(&e).ensure_php(&blog).await.unwrap();
+        assert_eq!(
+            e.calls(),
+            [
+                format!("build {}", php_image("8.6")),
+                format!("build {image}"),
+                "run taurigon-php86-blog1".into(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn changed_tools_replace_the_container_and_drop_the_old_image() {
+        let e = FakeEngine::default();
+        let m = manager(&e);
+        let old = with_tools("shop", &["node"]);
+        m.ensure_php(&old).await.unwrap();
+        e.calls.lock().unwrap().clear();
+
+        m.ensure_php(&with_tools("shop", &["wpcli"])).await.unwrap();
+        assert_eq!(
+            e.calls(),
+            [
+                format!("stop {SHOP}"),
+                format!("remove {SHOP}"),
+                format!("rmi {}", wanted_image(&old, "8.6").1),
+                format!("run {SHOP}"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn version_change_replaces_the_container_after_the_build() {
+        let old = "taurigon-php85-shop";
+        let e = FakeEngine {
+            image_missing: true,
+            fail_build: true,
+            ..FakeEngine::with(old, ContainerState::Running)
+        };
+        assert!(manager(&e).ensure_php(&shop()).await.is_err());
+        assert_eq!(e.state(old), ContainerState::Running);
+
+        let e = FakeEngine::with(old, ContainerState::Running);
+        manager(&e).ensure_php(&shop()).await.unwrap();
+        assert_eq!(e.state(old), ContainerState::NotFound);
+        assert_eq!(e.state(SHOP), ContainerState::Running);
+    }
+
+    #[tokio::test]
+    async fn removing_a_project_removes_container_and_project_image() {
+        let e = FakeEngine::default();
+        let m = manager(&e);
+        let shop = with_tools("shop", &["node"]);
+        m.ensure_php(&shop).await.unwrap();
+        e.calls.lock().unwrap().clear();
+
+        m.remove_php("shop").await.unwrap();
+        assert_eq!(
+            e.calls(),
+            [
+                format!("stop {SHOP}"),
+                format!("remove {SHOP}"),
+                format!("rmi {}", wanted_image(&shop, "8.6").1),
+            ]
+        );
+        // Kein Container mehr → nichts zu tun.
+        m.remove_php("shop").await.unwrap();
+        assert_eq!(e.calls().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn failed_build_affects_only_that_project() {
+        let e = FakeEngine {
+            image_missing: true,
+            fail_build_of: Some("taurigon-project:shop1-".into()),
+            ..FakeEngine::default()
+        };
+        let dir = TempDir::new("one-fails");
+        let projects = [
+            with_tools("shop1", &["node"]),
+            project("blog1", "php", Some("8.6")),
+        ];
+        let err = dir
+            .manager(&e)
+            .start(&projects, free_ports())
+            .await
+            .unwrap_err();
+        let EngineError::PhpEnvFailed(message) = err else {
+            panic!("PhpEnvFailed erwartet: {err:?}");
+        };
+        assert!(message.contains("shop1:"), "{message}");
+        assert!(!message.contains("blog1"), "{message}");
+        assert_eq!(e.state("taurigon-php86-blog1"), ContainerState::Running);
+        assert_eq!(e.state("taurigon-php86-shop1"), ContainerState::NotFound);
+        assert_eq!(e.state(PROXY_NAME), ContainerState::Running);
+        assert!(dir.vhost("shop1").contains("return 503"));
+        assert!(dir
+            .vhost("blog1")
+            .contains("fastcgi_pass taurigon-php86-blog1:9000;"));
+    }
+
+    #[tokio::test]
+    async fn start_removes_only_own_shared_containers() {
+        let e = FakeEngine {
+            unmanaged: vec!["taurigon-php84".into()],
+            ..FakeEngine::default()
+        };
+        e.set("taurigon-php86", ContainerState::Running);
+        e.set("taurigon-php84", ContainerState::Running);
+        let dir = TempDir::new("legacy");
+        dir.manager(&e)
+            .start(&[shop()], free_ports())
+            .await
+            .unwrap();
+        assert_eq!(e.state("taurigon-php86"), ContainerState::NotFound);
+        assert_eq!(e.state("taurigon-php84"), ContainerState::Running);
+        assert_eq!(e.state(SHOP), ContainerState::Running);
+    }
+
+    #[tokio::test]
+    async fn stop_covers_project_and_old_shared_containers() {
+        let e = FakeEngine::with(SHOP, ContainerState::Running);
+        e.set("taurigon-php86", ContainerState::Running);
+        manager(&e).stop(&[shop()]).await.unwrap();
+        assert_eq!(
+            e.calls(),
+            [format!("stop {SHOP}"), "stop taurigon-php86".into()]
+        );
     }
 }

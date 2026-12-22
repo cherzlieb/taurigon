@@ -7,7 +7,8 @@
 //! Die Projekt-Dateien liegen im Container unter `/var/www/<name>` (das
 //! Host-Projektverzeichnis wird dorthin gemountet).
 
-use super::catalog::{php_container_name, PROXY_CERTS_DIR};
+use super::catalog::PROXY_CERTS_DIR;
+use super::php_env::php_container_name;
 use crate::ssl::{cert_file_name, key_file_name};
 
 /// Listen-Direktiven: immer HTTP (Port 80), bei vorhandenem Zertifikat
@@ -69,7 +70,7 @@ __LISTEN__    server_name __DOMAIN__;
 /// * `name`         - Projektname (= Verzeichnis unter /var/www).
 /// * `domain`       - Server-Name, z. B. "myapp.localhost".
 /// * `project_type` - "php" oder "static".
-/// * `php_version`  - z. B. Some("8.3") bei PHP-Projekten.
+/// * `php_version`  - PHP-Version (nur bei PHP-Projekten).
 /// * `ssl`          - Zertifikat vorhanden → zusätzlich `listen 443 ssl`.
 ///
 /// # Returns
@@ -82,9 +83,8 @@ pub fn generate(
     ssl: bool,
 ) -> String {
     let listen = listen_block(name, ssl);
-    if project_type == "php" {
-        let version = php_version.unwrap_or("8.3");
-        let php = php_container_name(version);
+    if let Some(version) = php_version.filter(|_| project_type == "php") {
+        let php = php_container_name(version, name);
         TPL_PHP
             .replace("__LISTEN__", &listen)
             .replace("__DOMAIN__", domain)
@@ -131,14 +131,14 @@ mod tests {
 
     #[test]
     fn php_config_forwards_to_the_php_container() {
-        let c = generate("shop", "shop.localhost", "php", Some("8.3"), false);
-        assert!(c.contains("fastcgi_pass taurigon-php83:9000;"), "{c}");
+        let c = generate("shop", "shop.localhost", "php", Some("8.6"), false);
+        assert!(c.contains("fastcgi_pass taurigon-php86-shop:9000;"), "{c}");
     }
 
     #[test]
     fn without_ssl_only_http_is_served() {
         for c in [
-            generate("shop", "shop.localhost", "php", Some("8.3"), false),
+            generate("shop", "shop.localhost", "php", Some("8.6"), false),
             generate("site", "site.localhost", "static", None, false),
             generate_php_unavailable("shop", "shop.localhost", "8.6", false),
         ] {
@@ -154,7 +154,7 @@ mod tests {
         let cases = [
             (
                 "shop",
-                generate("shop", "shop.localhost", "php", Some("8.3"), true),
+                generate("shop", "shop.localhost", "php", Some("8.6"), true),
             ),
             (
                 "site",
@@ -201,7 +201,7 @@ mod tests {
         // Die Zertifikatsdateien hängen nur vom Projektnamen ab (nicht von
         // der Domain) – geprüft mit einem Namen mit Bindestrich.
         for c in [
-            generate("my-shop", "my-shop.localhost", "php", Some("8.4"), true),
+            generate("my-shop", "my-shop.localhost", "php", Some("8.6"), true),
             generate("my-shop", "my-shop.localhost", "static", None, true),
             generate_php_unavailable("my-shop", "my-shop.localhost", "8.4", true),
         ] {

@@ -19,7 +19,8 @@ use crate::system::inspector::{ContainerEngineKind, SystemInfoDto};
 use crate::system::open::{self, OpenTarget};
 use crate::terminal::TerminalManager;
 use crate::web::catalog::{php_versions_today, PhpVersionDto, WebComponent};
-use crate::web::{WebComponentInfo, WebManager};
+use crate::web::php_env::{PhpTool, PHP_TOOLS};
+use crate::web::{container_of, WebComponentInfo, WebManager};
 
 /// Lädt die effektiven Host-Ports (kurzer, synchroner DB-Zugriff – der
 /// Guard wird hier wieder freigegeben, also nie über `.await` gehalten).
@@ -350,6 +351,9 @@ pub async fn cmd_delete_project(
         let engine = create_engine(&info).map_err(|e| e.to_string())?;
         let web = WebManager::new(engine.as_ref());
         let _ = web.remove_vhost(&name, &remaining).await;
+        if let Err(e) = web.remove_php(&name).await {
+            log::warn!("PHP-Container von '{name}' nicht entfernt: {e}");
+        }
     }
 
     Ok(())
@@ -620,7 +624,11 @@ pub async fn cmd_stop_web(state: State<'_, AppState>) -> Result<(), String> {
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
     let web = WebManager::new(engine.as_ref());
-    web.stop().await.map_err(|e| e.to_string())
+    let projects = {
+        let conn = state.db();
+        ProjectManager::new(&conn).list()?
+    };
+    web.stop(&projects).await.map_err(|e| e.to_string())
 }
 
 /// Liefert, ob der Web-Proxy läuft.
@@ -648,6 +656,50 @@ pub async fn cmd_reload_web(state: State<'_, AppState>) -> Result<(), String> {
     web.reload(&projects, proxy_ports)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Liefert die je Projekt ankreuzbaren Tools der PHP-Umgebung.
+#[tauri::command]
+pub fn cmd_php_tools() -> Vec<PhpTool> {
+    PHP_TOOLS.to_vec()
+}
+
+/// Speichert die PHP-Umgebung eines Projekts, baut das Image und ersetzt den
+/// Container, falls der Webserver läuft.
+///
+/// # Arguments
+/// * `name`  - Projektname.
+/// * `tools` - Kennungen aus [`PHP_TOOLS`].
+/// * `extra` - Eigene Containerfile-Zeilen (ohne `FROM`).
+///
+/// # Returns
+/// Das aktualisierte Projekt.
+///
+/// # Errors
+/// Ungültige Eingabe oder Bau-Fehler. Bei einem Bau-Fehler ist die Eingabe
+/// gespeichert und der bisherige Container läuft weiter.
+#[tauri::command]
+pub async fn cmd_set_project_php_env(
+    state: State<'_, AppState>,
+    name: String,
+    tools: Vec<String>,
+    extra: String,
+) -> Result<Project, String> {
+    let _ops = state.lock_ops().await;
+    let projects = {
+        let conn = state.db();
+        let manager = ProjectManager::new(&conn);
+        manager.set_php_env(&name, &tools, &extra)?;
+        manager.list()?
+    };
+    let proxy_ports = load_ports_for_start(&state, &PROXY_TARGETS)?.proxy_ports();
+    let info = state.system_info().await;
+    let engine = create_engine(&info).map_err(|e| e.to_string())?;
+    WebManager::new(engine.as_ref())
+        .apply_php_env(&name, &projects, proxy_ports)
+        .await
+        .map_err(|e| format!("Gespeichert, aber nicht gebaut: {e}"))?;
+    find_project(&state, &name)
 }
 
 /// Öffnet eine URL im Standardbrowser (via `xdg-open`, siehe
@@ -757,7 +809,7 @@ fn parse_web_component(id: &str) -> Result<WebComponent, String> {
 /// Startet eine einzelne Web-Komponente (legt den Container bei Bedarf an).
 ///
 /// # Arguments
-/// * `id` - "proxy" oder "php" + Version ohne Punkt, siehe [`WebComponent::all`].
+/// * `id` - "proxy" oder "php-<projekt>", siehe [`WebComponent::from_id`].
 #[tauri::command]
 pub async fn cmd_start_web_component(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let component = parse_web_component(&id)?;
@@ -832,7 +884,12 @@ pub async fn cmd_container_logs(
     let name = if let Some(kind) = ServiceKind::from_id(&id) {
         kind.container_name()
     } else {
-        parse_web_component(&id)?.container_name()
+        let component = parse_web_component(&id)?;
+        let projects = {
+            let conn = state.db();
+            ProjectManager::new(&conn).list()?
+        };
+        container_of(&component, &projects).map_err(|e| e.to_string())?
     };
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
@@ -852,8 +909,7 @@ pub fn cmd_php_versions() -> Vec<PhpVersionDto> {
 /// Projektdateien bleiben erhalten). Nicht vorhanden → kein Fehler.
 ///
 /// # Arguments
-/// * `id` - "proxy" oder "php" + Version ohne Punkt (z. B. "php85"),
-///   siehe [`WebComponent::all`].
+/// * `id` - "proxy" oder "php-<projekt>", siehe [`WebComponent::from_id`].
 #[tauri::command]
 pub async fn cmd_remove_web_component(
     state: State<'_, AppState>,
@@ -865,15 +921,16 @@ pub async fn cmd_remove_web_component(
     let info = state.system_info().await;
     let engine = create_engine(&info).map_err(|e| e.to_string())?;
     let web = WebManager::new(engine.as_ref());
-    web.remove_component(component)
+    let is_php = matches!(component, WebComponent::Php(_));
+    let projects = {
+        let conn = state.db();
+        ProjectManager::new(&conn).list()?
+    };
+    web.remove_component(component, &projects)
         .await
         .map_err(|e| e.to_string())?;
     // Ohne PHP-FPM zeigen dessen Projekte eine 503-Seite (best effort).
-    if matches!(component, WebComponent::Php(_)) {
-        let projects = {
-            let conn = state.db();
-            ProjectManager::new(&conn).list()?
-        };
+    if is_php {
         let proxy_ports = load_ports(&state)?.proxy_ports();
         let _ = web.sync_vhosts(&projects, proxy_ports).await;
     }

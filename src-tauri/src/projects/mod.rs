@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection};
 
 use crate::web::catalog::is_supported_php_version;
+use crate::web::php_env::{normalize_extra, normalize_tools};
 use model::Project;
 
 /// Vorlage für ein leeres PHP-Projekt.
@@ -31,6 +32,15 @@ const STATIC_HTML: &str = r#"<!DOCTYPE html>
   </body>
 </html>
 "#;
+
+/// Zerlegt die gespeicherte Tool-Liste (`node,wpcli`).
+fn split_tools(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .collect()
+}
 
 /// Verwaltet Projekte über eine geliehene DB-Verbindung.
 pub struct ProjectManager<'a> {
@@ -57,7 +67,8 @@ impl<'a> ProjectManager<'a> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, name, domain, project_type, php_version, path, created_at
+                "SELECT id, name, domain, project_type, php_version, path, created_at,
+                        tools, containerfile_extra
                  FROM projects ORDER BY created_at DESC",
             )
             .map_err(|e| e.to_string())?;
@@ -72,6 +83,8 @@ impl<'a> ProjectManager<'a> {
                     php_version: r.get(4)?,
                     path: r.get(5)?,
                     created_at: r.get(6)?,
+                    tools: split_tools(&r.get::<_, String>(7)?),
+                    containerfile_extra: r.get(8)?,
                     https: false,
                 })
             })
@@ -157,6 +170,8 @@ impl<'a> ProjectManager<'a> {
             php_version,
             path: path_str,
             created_at: String::new(),
+            tools: Vec::new(),
+            containerfile_extra: String::new(),
             https: false,
         })
     }
@@ -187,6 +202,27 @@ impl<'a> ProjectManager<'a> {
             .execute(
                 "UPDATE projects SET php_version = ?1 WHERE id = ?2",
                 params![version, id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Speichert die PHP-Umgebung (Tools und eigene Zeilen) eines
+    /// PHP-Projekts.
+    ///
+    /// # Errors
+    /// Projekt fehlt oder ist nicht PHP, unbekanntes Tool, unzulässige Zeilen.
+    pub fn set_php_env(&self, name: &str, tools: &[String], extra: &str) -> Result<(), String> {
+        let project = self.find_by_name(name)?;
+        if project.project_type != "php" {
+            return Err("Nur PHP-Projekte haben eine PHP-Umgebung.".into());
+        }
+        let tools = normalize_tools(tools)?;
+        let extra = normalize_extra(extra)?;
+        self.conn
+            .execute(
+                "UPDATE projects SET tools = ?1, containerfile_extra = ?2 WHERE id = ?3",
+                params![tools.join(","), extra, project.id],
             )
             .map_err(|e| e.to_string())?;
         Ok(())

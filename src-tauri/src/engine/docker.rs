@@ -97,6 +97,10 @@ impl ContainerEngine for DockerEngine {
         cli_build_image(Self::BINARY, image, containerfile, build_args).await
     }
 
+    async fn remove_image(&self, image: &str) -> EngineResult<()> {
+        run_cli_unit(Self::BINARY, vec!["rmi".into(), image.into()]).await
+    }
+
     async fn image_exists(&self, image: &str) -> EngineResult<bool> {
         cli_image_exists(Self::BINARY, image).await
     }

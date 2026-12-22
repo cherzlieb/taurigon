@@ -927,7 +927,7 @@
         <span>
           <span class="block text-sm font-medium">Webserver beim Start starten</span>
           <span class="block text-xs text-gray-500">
-            Startet Nginx und die PHP-FPM-Versionen deiner Projekte.
+            Startet Nginx und die PHP-Container deiner Projekte.
           </span>
         </span>
       </label>

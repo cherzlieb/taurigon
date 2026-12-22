@@ -22,7 +22,7 @@ Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 - ✅ Projektverwaltung (anlegen, auflisten, löschen)
 - ✅ Editor-Integration (Projekt im Editor öffnen)
 - ✅ Nginx-Reverse-Proxy für `.localhost`-Domains
-- ✅ PHP-FPM-Container (8.2 – 8.6, geteilt; seit 8.5/8.6 mit Support-Status)
+- ✅ PHP-FPM-Container (8.2 – 8.6; seit 8.5/8.6 mit Support-Status)
 - ✅ „Im Browser öffnen" für Projekte
 - ✅ Integriertes Terminal (Basis)
 
@@ -42,7 +42,7 @@ Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 ## Step 3 – Alltagstauglich & Politur ⬜
 
 - ✅ PHP-Erweiterungen (pdo_mysql, mysqli, pdo_pgsql, redis, mbstring, gängige weitere) und Composer in den PHP-Containern
-- ⬜ Eigener PHP-Container je Projekt (auch bei gleicher PHP-Version), damit jedes Projekt eigene Tools und Einstellungen haben kann
+- ✅ Eigener PHP-Container je Projekt (auch bei gleicher PHP-Version) mit ankreuzbaren Tools und eigenen Containerfile-Zeilen
 - ⬜ Composer einfacher nutzen: direkt am Projekt aufrufen und Abhängigkeiten anpassen, ohne `podman exec` von Hand
 - ⬜ Fortschritt beim Image-Download (Live-Anzeige über Tauri-Events)
 - ⬜ Onboarding: Voraussetzungen beim ersten Start prüfen und erklären
@@ -54,6 +54,7 @@ Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 
 ## Step 4 – Projekte & Templates ⬜
 
+- ⬜ Web-Verzeichnis je Projekt (z. B. `public/`), Voraussetzung für Shopware und Laravel
 - ⬜ Laravel-Template
 - ⬜ WordPress-Template
 - ⬜ Benutzerdefinierte Templates

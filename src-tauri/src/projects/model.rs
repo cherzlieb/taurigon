@@ -18,6 +18,13 @@ pub struct Project {
     pub project_type: String,
     /// PHP-Version (nur bei PHP-Projekten), z. B. "8.3".
     pub php_version: Option<String>,
+    /// Ausgewählte Tools der PHP-Umgebung (siehe
+    /// [`crate::web::php_env::PHP_TOOLS`]).
+    #[serde(default)]
+    pub tools: Vec<String>,
+    /// Eigene Containerfile-Zeilen der PHP-Umgebung.
+    #[serde(default)]
+    pub containerfile_extra: String,
     /// Absoluter Pfad zum Projektverzeichnis.
     pub path: String,
     /// Erstellungszeitpunkt (SQLite-datetime-String).

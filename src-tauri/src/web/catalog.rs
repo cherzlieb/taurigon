@@ -3,6 +3,7 @@
 //! Definitionen für die Web-Infrastruktur: Nginx-Reverse-Proxy und die
 //! PHP-FPM-Container (pro Version, geteilt über alle Projekte).
 
+use crate::projects::validate_name;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -168,11 +169,9 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (y, m, d)
 }
 
-/// Liefert den Container-Namen für eine PHP-Version.
-///
-/// # Beispiel
-/// `"8.3"` → `"taurigon-php83"`
-pub fn php_container_name(version: &str) -> String {
+/// Name des früher von allen Projekten einer Version geteilten Containers
+/// (bis 0.7.0). Er wird nur noch zum Aufräumen gebraucht.
+pub fn legacy_php_container_name(version: &str) -> String {
     format!("taurigon-php{}", version.replace('.', ""))
 }
 
@@ -194,56 +193,45 @@ pub fn php_image(version: &str) -> String {
 }
 
 /// FNV-1a (32 Bit): stabile Kennung, nicht für Sicherheitszwecke.
-fn fnv1a(data: &[u8]) -> u32 {
+pub(crate) fn fnv1a(data: &[u8]) -> u32 {
     data.iter().fold(0x811c_9dc5, |hash, byte| {
         (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
     })
 }
 
 /// Ein einzeln verwaltbarer Container der Web-Infrastruktur.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WebComponent {
     /// Der Nginx-Reverse-Proxy.
     Proxy,
-    /// Ein PHP-FPM-Container (Version aus [`PHP_VERSIONS`]).
-    Php(&'static str),
+    /// Der PHP-FPM-Container eines Projekts (validierter Projektname).
+    Php(String),
 }
 
 impl WebComponent {
-    /// Alle Komponenten: Proxy, danach PHP-FPM in der Reihenfolge von
-    /// [`PHP_VERSIONS`].
-    pub fn all() -> Vec<WebComponent> {
-        std::iter::once(WebComponent::Proxy)
-            .chain(PHP_VERSIONS.into_iter().map(WebComponent::Php))
-            .collect()
-    }
-
-    /// Stabile Kennung fürs Frontend (z. B. "proxy", "php83").
+    /// Stabile Kennung fürs Frontend (z. B. "proxy", "php-shop").
     pub fn id(&self) -> String {
         match self {
             WebComponent::Proxy => "proxy".to_string(),
-            WebComponent::Php(v) => format!("php{}", v.replace('.', "")),
+            WebComponent::Php(name) => format!("php-{name}"),
         }
     }
 
-    /// Parst eine Kennung; `None` bei unbekannter Kennung.
+    /// Parst eine Kennung; `None` bei unbekannter oder ungültiger Kennung.
     pub fn from_id(id: &str) -> Option<Self> {
-        Self::all().into_iter().find(|c| c.id() == id)
+        if id == "proxy" {
+            return Some(WebComponent::Proxy);
+        }
+        let name = id.strip_prefix("php-")?;
+        validate_name(name).ok()?;
+        Some(WebComponent::Php(name.to_string()))
     }
 
-    /// Anzeigename (z. B. "Nginx-Proxy", "PHP-FPM 8.3").
+    /// Anzeigename (z. B. "Nginx-Proxy", "PHP · shop").
     pub fn display_name(&self) -> String {
         match self {
             WebComponent::Proxy => "Nginx-Proxy".to_string(),
-            WebComponent::Php(v) => format!("PHP-FPM {v}"),
-        }
-    }
-
-    /// Container-Name der Komponente.
-    pub fn container_name(&self) -> String {
-        match self {
-            WebComponent::Proxy => PROXY_NAME.to_string(),
-            WebComponent::Php(v) => php_container_name(v),
+            WebComponent::Php(name) => format!("PHP · {name}"),
         }
     }
 }
@@ -405,24 +393,6 @@ mod tests {
     }
 
     #[test]
-    fn web_components_ids_names_and_containers() {
-        let all = WebComponent::all();
-        let ids: Vec<_> = all.iter().map(|c| c.id()).collect();
-        assert_eq!(ids, ["proxy", "php82", "php83", "php84", "php85", "php86"]);
-        assert_eq!(all[0].display_name(), "Nginx-Proxy");
-        assert_eq!(all[2].display_name(), "PHP-FPM 8.3");
-        assert_eq!(all[4].display_name(), "PHP-FPM 8.5");
-        assert_eq!(all[5].display_name(), "PHP-FPM 8.6");
-        assert_eq!(all[0].container_name(), PROXY_NAME);
-        assert_eq!(all[2].container_name(), "taurigon-php83");
-        assert_eq!(all[4].container_name(), "taurigon-php85");
-        assert_eq!(all[5].container_name(), "taurigon-php86");
-        for c in &all {
-            assert_eq!(WebComponent::from_id(&c.id()), Some(*c));
-        }
-    }
-
-    #[test]
     fn unknown_web_component_ids_are_rejected() {
         for id in [
             "",
@@ -440,18 +410,24 @@ mod tests {
     }
 
     #[test]
-    fn fnv1a_known_vectors() {
-        assert_eq!(fnv1a(b""), 0x811c_9dc5);
-        assert_eq!(fnv1a(b"a"), 0xe40c_292c);
+    fn component_ids_round_trip_and_reject_garbage() {
+        for c in [WebComponent::Proxy, WebComponent::Php("shop-1".into())] {
+            assert_eq!(WebComponent::from_id(&c.id()), Some(c.clone()));
+        }
+        for bad in ["", "php-", "php-../x", "php86", "php-A"] {
+            assert_eq!(WebComponent::from_id(bad), None, "{bad:?}");
+        }
     }
 
     #[test]
-    fn php_container_name_and_image() {
-        assert_eq!(php_container_name("8.3"), "taurigon-php83");
-        assert!(php_image("8.3").starts_with("localhost/taurigon-php:8.3-"));
-        assert_eq!(php_container_name("8.5"), "taurigon-php85");
-        assert!(php_image("8.5").starts_with("localhost/taurigon-php:8.5-"));
-        assert_eq!(php_container_name("8.6"), "taurigon-php86");
+    fn php_images_and_legacy_names() {
         assert!(php_image("8.6").starts_with("localhost/taurigon-php:8.6-"));
+        assert_eq!(legacy_php_container_name("8.3"), "taurigon-php83");
+    }
+
+    #[test]
+    fn fnv1a_known_vectors() {
+        assert_eq!(fnv1a(b""), 0x811c_9dc5);
+        assert_eq!(fnv1a(b"a"), 0xe40c_292c);
     }
 }

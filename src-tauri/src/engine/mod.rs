@@ -21,7 +21,7 @@ use async_trait::async_trait;
 use thiserror::Error;
 use tokio::process::Command;
 
-use crate::system::inspector::{ContainerEngineKind, SystemInfo};
+use crate::system::inspector::{ContainerEngineKind, EngineMode, SystemInfo};
 
 /// Name des gemeinsamen Container-Netzwerks.
 ///
@@ -82,6 +82,11 @@ pub enum EngineError {
     /// er gehört nicht uns und wird daher nicht verändert.
     #[error("Container „{0}“ wurde nicht von Taurigon angelegt und wird nicht verändert.")]
     NotManaged(String),
+
+    /// PHP-Umgebungen einzelner Projekte sind fehlgeschlagen (fertige,
+    /// nutzerverständliche Meldung).
+    #[error("{0}")]
+    PhpEnvFailed(String),
 
     /// Ein Container existiert nicht (Meldung ist nutzerverständlich).
     #[error("{0}")]
@@ -172,6 +177,8 @@ pub struct ContainerSpec {
     pub restart: RestartPolicy,
     /// Netzwerk, in das der Container gehängt wird (Default: [`NETWORK_NAME`]).
     pub network: String,
+    /// Benutzer-Zuordnung (`--userns`), `None` = Standard der Engine.
+    pub userns: Option<String>,
 }
 
 impl ContainerSpec {
@@ -189,7 +196,14 @@ impl ContainerSpec {
             env: Vec::new(),
             restart: RestartPolicy::UnlessStopped,
             network: NETWORK_NAME.to_string(),
+            userns: None,
         }
+    }
+
+    /// Setzt die Benutzer-Zuordnung (Builder-Stil).
+    pub fn with_userns(mut self, userns: Option<String>) -> Self {
+        self.userns = userns;
+        self
     }
 
     /// Fügt ein Port-Mapping hinzu (Builder-Stil).
@@ -377,6 +391,21 @@ pub trait ContainerEngine: Send + Sync {
         ))
     }
 
+    /// Benutzer-Zuordnung, mit der `www-data` (UID 82) im Container dem
+    /// eigenen Benutzer entspricht – damit PHP in Projektordner schreiben
+    /// kann, ohne root zu sein. `None`, wenn die Engine das nicht kann.
+    fn web_userns(&self) -> Option<String> {
+        None
+    }
+
+    /// Entfernt ein Image. Standardmäßig ohne Wirkung.
+    ///
+    /// # Errors
+    /// Engine-Fehler, z. B. wenn das Image noch benutzt wird.
+    async fn remove_image(&self, _image: &str) -> EngineResult<()> {
+        Ok(())
+    }
+
     /// Prüft, ob ein Image lokal vorhanden ist.
     async fn image_exists(&self, image: &str) -> EngineResult<bool>;
 
@@ -420,9 +449,10 @@ pub trait ContainerEngine: Send + Sync {
 pub fn create_engine(info: &SystemInfo) -> EngineResult<Box<dyn ContainerEngine>> {
     match &info.engine {
         Some(detected) => match detected.kind {
-            ContainerEngineKind::Podman => {
-                Ok(Box::new(podman::PodmanEngine::new(info.selinux_enforcing)))
-            }
+            ContainerEngineKind::Podman => Ok(Box::new(podman::PodmanEngine::new(
+                info.selinux_enforcing,
+                detected.mode == EngineMode::Rootless,
+            ))),
             ContainerEngineKind::Docker => {
                 Ok(Box::new(docker::DockerEngine::new(info.selinux_enforcing)))
             }
@@ -607,6 +637,10 @@ pub(crate) fn build_run_args(spec: &ContainerSpec, selinux_enforcing: bool) -> V
         "--restart".into(),
         spec.restart.as_arg().into(),
     ];
+
+    if let Some(userns) = &spec.userns {
+        args.push(format!("--userns={userns}"));
+    }
 
     for p in &spec.ports {
         // ip:hostPort:containerPort – identische Syntax bei Podman und Docker.
@@ -922,6 +956,18 @@ mod tests {
             .filter(|w| w[0] == flag)
             .map(|w| w[1].as_str())
             .collect()
+    }
+
+    #[test]
+    fn userns_is_passed_only_when_set() {
+        let spec = ContainerSpec::new("n", "img");
+        assert!(!build_run_args(&spec, false)
+            .iter()
+            .any(|a| a.starts_with("--userns")));
+        let spec = spec.with_userns(Some("keep-id:uid=82,gid=82".into()));
+        assert!(
+            build_run_args(&spec, false).contains(&"--userns=keep-id:uid=82,gid=82".to_string())
+        );
     }
 
     fn spec_with_volumes() -> ContainerSpec {

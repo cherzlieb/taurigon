@@ -17,6 +17,8 @@ import { projectUrl } from "#lib/stores/ssl";
  * @property {string} path
  * @property {string} created_at
  * @property {boolean} [https] Ist HTTPS (Zertifikat) aktiv?
+ * @property {string[]} [tools] Tools der PHP-Umgebung.
+ * @property {string} [containerfile_extra] Eigene Containerfile-Zeilen.
  */
 
 /** @type {import("svelte/store").Writable<Project[]>} */
@@ -105,9 +107,10 @@ export async function createProject(
   await loadProjects();
   // Läuft der Webserver, neue vHost-Config sofort aktiv machen.
   if (get(webRunning)) {
-    await invoke("cmd_reload_web").catch((e) =>
-      console.error("Reload nach Anlegen fehlgeschlagen:", e),
-    );
+    await invoke("cmd_reload_web").catch((e) => {
+      console.error("Reload nach Anlegen fehlgeschlagen:", e);
+      toast.error(errorText("Webserver nicht vollständig aktualisiert", e));
+    });
   }
 }
 
@@ -311,10 +314,11 @@ export async function startWeb() {
   webBusy.set(true);
   try {
     await invoke("cmd_start_web");
-    await loadWebStatus();
   } catch (e) {
     toast.error(errorText("Web-Start fehlgeschlagen", e));
   } finally {
+    // Auch nach einem Fehler: der Proxy kann trotzdem laufen.
+    await loadWebStatus();
     webBusy.set(false);
   }
 }

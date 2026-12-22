@@ -2,6 +2,7 @@
   import { Play, Square, RotateCw, Trash2, ScrollText } from "@lucide/svelte";
   import StatusBadge from "#lib/components/StatusBadge.svelte";
   import PortEditor from "#lib/components/PortEditor.svelte";
+  import { componentTitle } from "#lib/stores/phpEnv";
 
   /**
    * Die Web-Komponente (Proxy oder PHP-FPM).
@@ -39,12 +40,7 @@
 
   $: isRunning = comp.state === "running";
   $: notFound = comp.state === "not_found";
-  $: usage =
-    comp.id === "proxy"
-      ? ""
-      : comp.project_count === 0
-        ? "Von keinem Projekt genutzt"
-        : `${comp.project_count} ${comp.project_count === 1 ? "Projekt" : "Projekte"}`;
+  $: title = componentTitle(comp);
 </script>
 
 <li class="flex items-center justify-between gap-4 p-4">
@@ -52,7 +48,7 @@
     <div class="mt-1"><StatusBadge state={comp.state} dotOnly /></div>
     <div class="min-w-0">
       <p class="font-medium" class:text-gray-500={notFound}>
-        {comp.name}
+        {title}
         <span
           class="ml-1 text-xs font-normal"
           class:text-status-running={isRunning}
@@ -62,9 +58,6 @@
           {#if isRunning}Läuft{:else if comp.state === "stopped"}Gestoppt{:else}Nicht erstellt{/if}
         </span>
       </p>
-      {#if usage}
-        <p class="text-xs text-gray-500">{usage}</p>
-      {/if}
       {#if port !== null}
         <PortEditor
           id="port-web-{comp.id}"

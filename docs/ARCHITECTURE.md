@@ -110,11 +110,13 @@ Einstiegspunkt (keine `lib.rs`).
 
 **Begründung:** Robuster gegenüber untypischen Setups (z. B. SELinux auf Arch nachgerüstet). Das `:Z`-Volume-Flag wird nur gesetzt, wenn SELinux wirklich enforcing ist.
 
-### 6. Geteilte PHP-FPM-Container
+### 6. Ein PHP-FPM-Container je Projekt
 
-**Entscheidung:** Ein PHP-FPM-Container pro Version bedient alle Projekte dieser Version.
+**Entscheidung:** Jedes PHP-Projekt läuft in `taurigon-php<version>-<projekt>` und mountet nur sein eigenes Verzeichnis. Ohne Tools und eigene Zeilen nutzt es direkt das Basis-Image seiner PHP-Version, sonst ein Projekt-Image `localhost/taurigon-project:<name>-<Prüfsumme>` darauf (`web/php_env.rs`). Tools und Zeilen stehen in der Datenbank, nicht im Projektordner: Der wird von Nginx ausgeliefert, und ein fremdes Projekt soll keine Bauanweisungen mitbringen können.
 
-**Begründung:** Effizienter als ein Container pro Projekt (weniger Ressourcen). Entspricht dem Vorgehen von Laragon/Valet. Die Trennung erfolgt über den Proxy.
+**Begründung:** Projekte mit gleicher PHP-Version brauchen verschiedene Tools (z. B. Shopware und WordPress). Das kostet je Projekt etwas Arbeitsspeicher. Ein fehlgeschlagener Bau trifft nur das eigene Projekt (503-Seite), der Proxy und die übrigen Projekte starten.
+
+**Schreibrechte:** Unter rootless Podman läuft der Container mit `--userns=keep-id:uid=82,gid=82`; `www-data` entspricht damit dem eigenen Benutzer und darf in das Projekt schreiben, ohne root zu sein. Docker und rootful Podman bleiben ohne diese Zuordnung.
 
 ### 7. Nur lokal erreichbar, Eingaben per Allowlist
 
@@ -135,7 +137,9 @@ Einstiegspunkt (keine `lib.rs`).
 | Host-Port (Dienste, `proxy`, `proxy_https`) | 1024–65535, keine Kollision mit anderen Taurigon-Diensten, frei auf `127.0.0.1` | `ports/mod.rs` (`validate_port`) |
 | Projektname für Zertifikate | wie Projektname; landet in `<name>.crt.pem`/`<name>.key.pem` und als DNS-Name im Zertifikat | `ssl/mod.rs` (`create_cert`, `remove_cert`) |
 | Startbefehl im Terminal-Dock | nur druckbares ASCII, eine Zeile; sonst wird nichts gesendet | `src/lib/stores/terminals.js` (`startupInput`) |
-| Web-Komponente | `proxy`, `php82` … `php86` (aus `PHP_VERSIONS` abgeleitet) | `web/catalog.rs` (`WebComponent::from_id`) |
+| Web-Komponente | `proxy` oder `php-<Projektname>` | `web/catalog.rs` (`WebComponent::from_id`) |
+| PHP-Tools | nur bekannte Kennungen (`node`, `wpcli`, `dbclients`) | `web/php_env.rs` (`normalize_tools`) |
+| Eigene Containerfile-Zeilen | höchstens 4000 Zeichen, keine Steuerzeichen, keine `FROM`-Zeile; wirken sonst wie ein eigenes Containerfile | `web/php_env.rs` (`normalize_extra`) |
 
 Zusätzlich setzt `tauri.conf.json` eine Content-Security-Policy für das App-Fenster.
 
@@ -214,6 +218,7 @@ taurigon/
     │   ├── web/                  # Web-Stack
     │   │   ├── mod.rs            #   WebManager (Proxy + PHP-FPM)
     │   │   ├── catalog.rs        #   Images, Standard-Ports, PHP-Versionen, Komponenten
+    │   │   ├── php_env.rs        #   Tools und Image je Projekt
     │   │   └── vhost.rs          #   Nginx-vHost-Generator
     │   ├── ssl/                  # SSL-Zertifikate
     │   │   ├── mod.rs            #   CA-Status, Zertifikatsdateien, Erneuern
@@ -280,9 +285,9 @@ Aus demselben Grund ersetzt `ConfirmDialog.svelte` das native `confirm()`. Die K
 
 ### Dienste-Seite und Web-Stack
 
-Die Dienste-Seite (`src/routes/services/+page.svelte`) zeigt neben MariaDB, PostgreSQL und Redis einen Bereich „Web-Stack“ mit Nginx-Proxy und allen PHP-FPM-Versionen (`cmd_list_web_components`). Dort lässt sich der gesamte Web-Stack starten und stoppen, der HTTP- und HTTPS-Port des Proxys ändern (Nginx-Proxy-Zeile, `cmd_set_proxy_port` bzw. `cmd_set_proxy_https_port`) und jede Komponente einzeln entfernen (`cmd_remove_web_component`, mit Bestätigungsdialog). Konfigurations- und Projektdateien bleiben dabei erhalten; der nächste Start des Web-Stacks legt die Container wieder an. Die Projekte-Seite liest die Proxy-Ports per `cmd_proxy_port` und `cmd_proxy_https_port`; Projekte mit HTTPS zeigen und öffnen ihre `https://`-URL mit dem HTTPS-Port.
+Die Dienste-Seite (`src/routes/services/+page.svelte`) zeigt neben MariaDB, PostgreSQL und Redis einen Bereich „Web-Stack“ mit Nginx-Proxy und einem PHP-FPM-Container je PHP-Projekt (`cmd_list_web_components`). Dort lässt sich der gesamte Web-Stack starten und stoppen, der HTTP- und HTTPS-Port des Proxys ändern (Nginx-Proxy-Zeile, `cmd_set_proxy_port` bzw. `cmd_set_proxy_https_port`) und jede Komponente einzeln entfernen (`cmd_remove_web_component`, mit Bestätigungsdialog). Konfigurations- und Projektdateien bleiben dabei erhalten; der nächste Start des Web-Stacks legt die Container wieder an. Die Projekte-Seite liest die Proxy-Ports per `cmd_proxy_port` und `cmd_proxy_https_port`; Projekte mit HTTPS zeigen und öffnen ihre `https://`-URL mit dem HTTPS-Port.
 
-**PHP-Image:** Taurigon baut je Version ein lokales Image aus `web/php.Containerfile` (offizielles `php:<v>-fpm-alpine` plus Erweiterungen und Composer). Der Tag `localhost/taurigon-php:<v>-<Prüfsumme>` ändert sich mit der Bauanleitung. Ein Container mit anderem Image wird erst nach erfolgreichem Bau ersetzt, fremde Container nie. phpredis wird mit fester Version und SHA-256 geladen; `composer:2` und die Alpine-Pakete sind nicht festgepinnt.
+**PHP-Image:** Als Basis baut Taurigon je Version ein lokales Image aus `web/php.Containerfile` (offizielles `php:<v>-fpm-alpine` plus Erweiterungen und Composer). Der Tag `localhost/taurigon-php:<v>-<Prüfsumme>` ändert sich mit der Bauanleitung. Ein Container mit anderem Image wird erst nach erfolgreichem Bau ersetzt, fremde Container nie. phpredis wird mit fester Version und SHA-256 geladen; `composer:2` und die Alpine-Pakete sind nicht festgepinnt.
 
 Die angebotenen PHP-Versionen pflegt allein das Backend in `web/catalog.rs` (`PHP_VERSION_INFOS` mit Ende des Security-Supports, `DEFAULT_PHP_VERSION`). Das Frontend lädt sie per `cmd_php_versions` (`version`, `is_default`, `deprecated`, `eol_date` = letzter Tag mit Sicherheitsupdates). „Veraltet“ heißt: Support endet in weniger als 90 Tagen oder ist vorbei. Die Hilfsfunktionen für Labels und Hinweise liegen in `src/lib/stores/php.js`. Eine neue PHP-Version erfordert nur einen Eintrag in `PHP_VERSION_INFOS`.
 
