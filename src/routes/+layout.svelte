@@ -25,12 +25,19 @@
   import ConfirmDialog from "#lib/components/ConfirmDialog.svelte";
   import Toaster from "#lib/components/Toaster.svelte";
   import TerminalDock from "#lib/components/TerminalDock.svelte";
+  import ImageProgress from "#lib/components/ImageProgress.svelte";
+  import { startImageProgress } from "#lib/stores/imageProgress";
 
   onMount(() => {
     theme.init();
     accent.init();
     ensureSystemInfo();
-    return startBackgroundRefresh();
+    const stopProgress = startImageProgress();
+    const stopRefresh = startBackgroundRefresh();
+    return () => {
+      stopProgress();
+      stopRefresh();
+    };
   });
 
   // Autostart, sobald eine nutzbare Engine gemeldet wird (einmalig).
@@ -65,6 +72,8 @@
       <div class="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
         <slot />
       </div>
+      <!-- Image-Download/-Build (gesteuert über stores/imageProgress.js) -->
+      <ImageProgress />
       <!-- Terminal-Dock (Tabs, bleibt beim Seitenwechsel bestehen) -->
       <TerminalDock />
     </div>

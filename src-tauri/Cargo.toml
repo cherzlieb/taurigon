@@ -30,7 +30,7 @@ thiserror = "2"
 
 # --- Async Runtime + Prozess-Handling ---
 # Wir rufen podman/docker/certutil als Subprozesse auf.
-tokio = { version = "1.54.2", features = ["process", "rt-multi-thread", "macros", "io-util"] }
+tokio = { version = "1.54.2", features = ["process", "rt-multi-thread", "macros", "io-util", "time"] }
 
 # --- Datenbank (Projekt-Metadaten) ---
 # rusqlite mit gebündeltem SQLite -> keine System-Abhängigkeit.

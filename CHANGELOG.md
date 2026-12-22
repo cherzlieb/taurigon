@@ -9,6 +9,16 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+### Hinzugefügt
+
+- Live-Anzeige beim Image-Download und -Bauen: aktueller Vorgang, letzte
+  Ausgabezeile und beim Bauen „Schritt x von y“
+
+### Geändert
+
+- Fehlermeldungen beim Image-Bauen enthalten auch die normale Ausgabe des
+  Builds; beim Download nur noch die letzten 50 Zeilen
+
 ---
 
 ## [0.9.0] – 2026-12-22
