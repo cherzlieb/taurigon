@@ -39,29 +39,36 @@ Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 - ✅ Web-Stack-Komponenten einzeln entfernen
 - ✅ Web-Stack-Komponenten einzeln starten/stoppen, Logs-Reiter
 
-## Step 3 – Projekt-Templates ⬜
+## Step 3 – Alltagstauglich & Politur ⬜
+
+- ⬜ PHP-Erweiterungen (pdo_mysql, mysqli, pdo_pgsql, redis, mbstring, gängige weitere) und Composer in den PHP-Containern
+- ⬜ Fortschritt beim Image-Download (Live-Anzeige über Tauri-Events)
+- ⬜ Onboarding: Voraussetzungen beim ersten Start prüfen und erklären
+- ⬜ Praxistest der eigenen CA (Windows/WSL, Linux-Browser)
+- ⬜ Fedora-Support final testen (SELinux/`:Z`)
+- ✅ `LICENSE`-Datei (MIT)
+- ✅ Lokales Prüfskript `bun run check` (fmt, clippy, Tests, Build) – bewusst kein CI
+- ✅ Härtung: Ports nur an `127.0.0.1`, Allowlists für Eingaben, CSP
+
+## Step 4 – Projekte & Templates ⬜
 
 - ⬜ Laravel-Template
 - ⬜ WordPress-Template
 - ⬜ Benutzerdefinierte Templates
-- ⬜ Image-/Service-Katalog (statt Systempakete)
-- ⬜ Autostart via `systemctl --user` + linger
-
-## Step 4 – Politur & Release ⬜
-
-- ⬜ Onboarding-Wizard (fehlende Voraussetzungen erklären)
-- ⬜ Tray-Integration
-- ⬜ Fedora-Support final testen (SELinux/`:Z`)
-- ✅ Lokales Prüfskript `bun run check` (fmt, clippy, Tests, Build) – bewusst kein CI
-- ✅ Härtung: Ports nur an `127.0.0.1`, Allowlists für Eingaben, CSP
-- ⬜ Packaging (AppImage / Flatpak)
-- ⬜ Open-Source-Vorbereitung (Lizenz, Contributing-Guide)
-
-## Step 5 – Optional / Zukunft ⬜
-
-- ⬜ Windows-Support (WSL2-Backend)
-- ⬜ Weitere Dienste (MongoDB, Elasticsearch, …)
 - ⬜ Projekt-Import (bestehende Verzeichnisse einbinden)
+
+## Step 5 – Release ⬜
+
+- ⬜ Packaging (AppImage; Flatpak prüfen)
+- ⬜ Tray-Integration
+- ⬜ Contributing-Guide
+- ⬜ Test unter Debian/Ubuntu
+
+## Später ⬜
+
+- ⬜ Autostart via `systemctl --user` + linger
+- ⬜ Weitere Dienste (MongoDB, Elasticsearch, …)
+- ⬜ Natives Windows (unter WSL läuft Taurigon bereits)
 
 ---
 
@@ -69,6 +76,7 @@ Geplante Meilensteine und Features. Abgeschlossenes wandert ins
 
 Noch nicht geplant – erst bewerten, dann ggf. in einen Step aufnehmen.
 
+- 💡 **Image-/Service-Katalog** (statt Systempakete).
 - 💡 **Eigene Dienste aus beliebigen Images:** Image:Tag, Ports,
   Umgebungsvariablen und Volume selbst festlegen; Taurigon legt den Container
   wie die Katalog-Dienste an (Label, nur `127.0.0.1`, Port-Prüfung). Der
@@ -78,8 +86,8 @@ Noch nicht geplant – erst bewerten, dann ggf. in einen Step aufnehmen.
   (`podman search`, `--list-tags`), ohne zusätzliche HTTP-Crate. Anonyme
   Rate-Limits beachten; offline bleibt die manuelle Eingabe.
 - 💡 **Eigene Dockerfiles:** Image aus einem Projektordner bauen
-  (`podman/docker build`). Braucht Live-Ausgabe per Tauri-Events (siehe
-  Pull-Progress unten).
+  (`podman/docker build`). Braucht Live-Ausgabe per Tauri-Events (wie der
+  Download-Fortschritt in Step 3).
 - 💡 **Compose-Dateien:** Ein direktes `compose up` würde die Härtung umgehen
   (Ports auf `0.0.0.0`, `privileged`, Host-Mounts, kein Taurigon-Label) und
   hängt vom installierten Compose-Werkzeug ab. Denkbar wäre ein „Compose
@@ -90,8 +98,6 @@ Noch nicht geplant – erst bewerten, dann ggf. in einen Step aufnehmen.
 
 ## Offene Design-Fragen
 
-- **Pull-Progress:** Aktuell werden Images synchron gepullt.
-  Später: Live-Progress via Tauri-Events.
 - **Netzwerk-Isolation:** Aktuell ein globales Netzwerk. Optional später
   Sub-Netzwerke pro Projekt.
 - **Terminal-Kontext:** Läuft auf dem Host. Optional später „im Container

@@ -9,6 +9,15 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+### Hinzugefügt
+
+- `LICENSE`-Datei (MIT)
+
+### Geändert
+
+- Roadmap neu geordnet: erst Alltagstauglichkeit und Politur, dann
+  Templates, dann Release
+
 ---
 
 ## [0.6.0] – 2026-12-22
