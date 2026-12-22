@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { filterProjects } from "./projects.js";
+import { filterProjects, isProjectOnline } from "./projects.js";
 
 /** @param {string} name */
 const project = (name) => ({
@@ -42,4 +42,19 @@ test("Suche findet auch in der Domain", () => {
 
 test("ohne Treffer ist die Liste leer", () => {
   assert.deepEqual(filterProjects(list, "xyz"), []);
+});
+
+test("online: Webserver läuft, bei PHP auch der eigene Container", () => {
+  const shop = project("shop");
+  const site = { ...project("site"), project_type: "static" };
+  const components = [
+    { id: "php-shop", state: "running" },
+    { id: "php-blog-neu", state: "stopped" },
+  ];
+  assert.equal(isProjectOnline(shop, true, components), true);
+  assert.equal(isProjectOnline(site, true, []), true);
+  assert.equal(isProjectOnline(project("blog-neu"), true, components), false);
+  assert.equal(isProjectOnline(project("api"), true, components), false);
+  assert.equal(isProjectOnline(shop, false, components), false);
+  assert.equal(isProjectOnline(site, false, components), false);
 });

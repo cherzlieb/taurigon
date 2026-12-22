@@ -1,6 +1,6 @@
 [package]
 name = "taurigon"
-version = "0.8.0"
+version = "0.9.0"
 description = "Rootless Web-Development Environment Manager für Linux"
 authors = ["Christoph Herzlieb"]
 edition = "2021"

@@ -16,6 +16,7 @@ pub mod php_env;
 pub mod vhost;
 
 use std::collections::HashSet;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 use serde::Serialize;
@@ -28,6 +29,7 @@ use crate::ports;
 use crate::projects::model::Project;
 use crate::projects::{normalize_php_version, validate_name, validate_project_type};
 use crate::services::state_to_str;
+use crate::system::inspector::ContainerEngineKind;
 use catalog::{
     is_supported_php_version, legacy_php_container_name, php_image, ProxyPorts, WebComponent,
     PHP_CONTAINERFILE, PHP_VERSIONS, PROXY_CERTS_DIR, PROXY_IMAGE, PROXY_NAME,
@@ -351,6 +353,40 @@ impl<'a> WebManager<'a> {
         }
         self.engine.remove_container(name, true).await?;
         Ok(state == ContainerState::Running)
+    }
+
+    /// Befehl, der auf dem Host eine Shell im PHP-Container eines Projekts
+    /// öffnet (für Composer, npm, WP-CLI …). Neue Dateien gehören dem eigenen
+    /// Benutzer.
+    ///
+    /// # Errors
+    /// Projekt unbekannt, Container läuft nicht oder ist fremd.
+    pub async fn shell_command(&self, name: &str, projects: &[Project]) -> EngineResult<String> {
+        let project = find_php(projects, name)?;
+        let container = container_of_project(project)?;
+        if self.engine.container_status(&container).await?.state != ContainerState::Running {
+            return Err(EngineError::ContainerMissing(format!(
+                "Der PHP-Container von „{name}“ läuft nicht. Starte zuerst den Webserver."
+            )));
+        }
+        ensure_managed(self.engine, &container).await?;
+
+        // Mit User-Namespace ist www-data der eigene Benutzer, sonst braucht
+        // es die Kennung des Besitzers des Projektordners.
+        let user = if self.engine.web_userns().is_some() {
+            "www-data".to_string()
+        } else {
+            let meta = std::fs::metadata(self.projects_root.join(name))
+                .map_err(|e| EngineError::Io(e.to_string()))?;
+            format!("{}:{}", meta.uid(), meta.gid())
+        };
+        let binary = match self.engine.kind() {
+            ContainerEngineKind::Docker => "docker",
+            _ => "podman",
+        };
+        Ok(format!(
+            "{binary} exec -it --user {user} -e HOME=/tmp -w /var/www/{name} {container} sh"
+        ))
     }
 
     /// Entfernt Container und Projekt-Image eines gelöschten Projekts.
@@ -1093,7 +1129,6 @@ mod tests {
     // ---- WebManager mit Fake-Engine (Ports, Entfernen) -----------------------
 
     use crate::engine::{container_logs, ContainerStatus};
-    use crate::system::inspector::ContainerEngineKind;
     use std::collections::HashMap;
     use std::net::TcpListener;
     use std::sync::Mutex;
@@ -2385,6 +2420,29 @@ mod tests {
         manager(&e).ensure_php(&shop()).await.unwrap();
         assert_eq!(e.state(old), ContainerState::NotFound);
         assert_eq!(e.state(SHOP), ContainerState::Running);
+    }
+
+    #[tokio::test]
+    async fn shell_command_enters_the_running_project_container() {
+        let e = FakeEngine::with(SHOP, ContainerState::Running);
+        let command = manager(&e).shell_command("shop", &[shop()]).await.unwrap();
+        assert_eq!(
+            command,
+            "podman exec -it --user www-data -e HOME=/tmp -w /var/www/shop \
+             taurigon-php86-shop sh"
+        );
+    }
+
+    #[tokio::test]
+    async fn shell_command_needs_a_running_own_container() {
+        let e = FakeEngine::with(SHOP, ContainerState::Stopped);
+        assert!(manager(&e).shell_command("shop", &[shop()]).await.is_err());
+        let e = FakeEngine {
+            unmanaged: vec![SHOP.into()],
+            ..FakeEngine::with(SHOP, ContainerState::Running)
+        };
+        assert!(manager(&e).shell_command("shop", &[shop()]).await.is_err());
+        assert!(manager(&e).shell_command("../x", &[shop()]).await.is_err());
     }
 
     #[tokio::test]

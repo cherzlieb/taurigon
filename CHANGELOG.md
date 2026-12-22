@@ -11,6 +11,24 @@ Versionierung nach [SemVer](https://semver.org/lang/de/).
 
 ---
 
+## [0.9.0] – 2026-12-22
+
+### Hinzugefügt
+
+- Projekte-Seite: „Container“ öffnet ein Terminal im PHP-Container des
+  Projekts, z. B. für `composer require`
+- Projekte-Seite: Ein Globus vor dem Projektnamen ist grün, wenn die Seite
+  läuft; die Domain steht neben dem Namen
+
+### Geändert
+
+- Projekte-Seite: HTTPS wird über die Anzeige `http`/`https` links von der PHP-Version
+  umgeschaltet statt über ein Schloss rechts
+- Projekte-Seite: Der Knopf für ein Terminal auf dem Host entfällt; bei
+  PHP-Projekten öffnet „Container“ ein Terminal
+
+---
+
 ## [0.8.0] – 2026-12-22
 
 ### Hinzugefügt
